@@ -41,24 +41,16 @@ func TestStaticRemoteEngines(t *testing.T) {
 	})
 
 	t.Run("it panics if a connection is nil", func(t *testing.T) {
-		defer func() {
-			if recover() == nil {
-				t.Fatal("expected a panic")
-			}
-		}()
-
-		runkit.StaticRemoteEngines(xtesting.DialGRPCAddr(t, "127.0.0.1:0"), nil)
+		xtesting.ExpectPanic(t, func() {
+			runkit.StaticRemoteEngines(xtesting.DialGRPCAddr(t, "127.0.0.1:0"), nil)
+		})
 	})
 }
 
 func TestWithRemoteEngineDiscoverer(t *testing.T) {
 	t.Run("it panics if the discoverer is nil", func(t *testing.T) {
-		defer func() {
-			if recover() == nil {
-				t.Fatal("expected a panic")
-			}
-		}()
-
-		runkit.WithRemoteEngineDiscoverer(nil)
+		xtesting.ExpectPanic(t, func() {
+			runkit.WithRemoteEngineDiscoverer(nil)
+		})
 	})
 }

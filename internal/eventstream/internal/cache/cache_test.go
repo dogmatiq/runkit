@@ -10,6 +10,7 @@ import (
 	"github.com/dogmatiq/protobuf/uuidpb"
 	. "github.com/dogmatiq/runkit/internal/eventstream/internal/cache"
 	"github.com/dogmatiq/runkit/internal/uuidset"
+	"github.com/dogmatiq/runkit/internal/x/xtesting"
 	"pgregory.net/rapid"
 )
 
@@ -174,13 +175,9 @@ func TestCache(t *testing.T) {
 		c := New(10, 0)
 		c.Append(0, 3, nil)
 
-		defer func() {
-			if recover() == nil {
-				t.Fatal("expected a panic")
-			}
-		}()
-
-		c.Append(4, 5, nil)
+		xtesting.ExpectPanic(t, func() {
+			c.Append(4, 5, nil)
+		})
 	})
 
 	t.Run("it discards the events held when reset", func(t *testing.T) {

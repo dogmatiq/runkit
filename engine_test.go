@@ -145,13 +145,9 @@ func TestEngine(t *testing.T) {
 	})
 
 	t.Run("it panics if the listen address is empty", func(t *testing.T) {
-		defer func() {
-			if recover() == nil {
-				t.Fatal("expected a panic")
-			}
-		}()
-
-		runkit.WithListenAddress("")
+		xtesting.ExpectPanic(t, func() {
+			runkit.WithListenAddress("")
+		})
 	})
 
 	t.Run("it returns an error if it can not listen for gRPC requests", func(t *testing.T) {

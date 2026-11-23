@@ -5,17 +5,14 @@ import (
 	"time"
 
 	"github.com/dogmatiq/runkit"
+	"github.com/dogmatiq/runkit/internal/x/xtesting"
 )
 
 func TestWithMessageQueueConcurrency(t *testing.T) {
 	t.Run("it panics if the concurrency is zero", func(t *testing.T) {
-		defer func() {
-			if recover() == nil {
-				t.Fatal("expected a panic")
-			}
-		}()
-
-		runkit.WithMessageQueueConcurrency(0)
+		xtesting.ExpectPanic(t, func() {
+			runkit.WithMessageQueueConcurrency(0)
+		})
 	})
 
 	t.Run("it accepts the default concurrency", func(t *testing.T) {
@@ -27,13 +24,9 @@ func TestWithMessageQueueConcurrency(t *testing.T) {
 
 func TestWithMessageQueueContentionDelay(t *testing.T) {
 	t.Run("it panics if the delay is zero", func(t *testing.T) {
-		defer func() {
-			if recover() == nil {
-				t.Fatal("expected a panic")
-			}
-		}()
-
-		runkit.WithMessageQueueContentionDelay(0)
+		xtesting.ExpectPanic(t, func() {
+			runkit.WithMessageQueueContentionDelay(0)
+		})
 	})
 }
 
@@ -98,16 +91,12 @@ func TestFailurePolicyOptions(t *testing.T) {
 			for _, f := range fields {
 				for _, d := range []time.Duration{0, -time.Second} {
 					t.Run("it panics if "+f.name+" is "+d.String(), func(t *testing.T) {
-						defer func() {
-							if recover() == nil {
-								t.Fatal("expected a panic")
-							}
-						}()
+						xtesting.ExpectPanic(t, func() {
+							policy := runkit.DefaultFailurePolicy()
+							f.set(&policy, d)
 
-						policy := runkit.DefaultFailurePolicy()
-						f.set(&policy, d)
-
-						o.option(policy)
+							o.option(policy)
+						})
 					})
 				}
 			}
