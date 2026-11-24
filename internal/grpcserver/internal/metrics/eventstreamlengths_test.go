@@ -13,7 +13,7 @@ import (
 	. "github.com/dogmatiq/runkit/internal/grpcserver/internal/metrics"
 )
 
-func TestMeasureEventStreamLengths(t *testing.T) {
+func TestEventStreamLengths(t *testing.T) {
 	t.Run("it reports the length of each event stream", func(t *testing.T) {
 		db := xtesting.NewDatabase(t)
 
@@ -28,9 +28,8 @@ func TestMeasureEventStreamLengths(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		measurement := NewMeasurement(ClusterManifest)
-
-		if err := MeasureEventStreamLengths(t.Context(), db, measurement); err != nil {
+		measurement, err := EventStreamLengths(db).Measure(t.Context())
+		if err != nil {
 			t.Fatal(err)
 		}
 
@@ -77,9 +76,8 @@ func TestMeasureEventStreamLengths(t *testing.T) {
 	t.Run("it reports nothing when there are no event streams", func(t *testing.T) {
 		db := xtesting.NewDatabase(t)
 
-		measurement := NewMeasurement(ClusterManifest)
-
-		if err := MeasureEventStreamLengths(t.Context(), db, measurement); err != nil {
+		measurement, err := EventStreamLengths(db).Measure(t.Context())
+		if err != nil {
 			t.Fatal(err)
 		}
 
@@ -96,7 +94,7 @@ func TestMeasureEventStreamLengths(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
 
-		if err := MeasureEventStreamLengths(ctx, db, NewMeasurement(ClusterManifest)); err == nil {
+		if _, err := EventStreamLengths(db).Measure(ctx); err == nil {
 			t.Fatal("expected an error")
 		}
 	})

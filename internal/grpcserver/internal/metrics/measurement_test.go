@@ -1,6 +1,7 @@
 package metrics_test
 
 import (
+	"context"
 	"testing"
 
 	"github.com/dogmatiq/protobuf/metricsgrpc"
@@ -11,15 +12,35 @@ import (
 )
 
 func TestMeasurement(t *testing.T) {
+	var (
+		lengthName  = string(proto.MessageName(new(metricsgrpc.EventStreamLength)))
+		bindingName = string(proto.MessageName(new(metricsgrpc.AggregateInstanceEventStreamBindings)))
+	)
+
+	// measurementOf returns a measurement of a group that reports the metrics with
+	// the given names.
+	measurementOf := func(t testing.TB, metrics ...string) *Measurement {
+		t.Helper()
+
+		group := NewGroup(
+			ClusterManifest,
+			func(context.Context, *Measurement) error { return nil },
+			metrics...,
+		)
+
+		m, err := group.Measure(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return m
+	}
+
 	t.Run("func Observe()", func(t *testing.T) {
 		t.Run("it builds a sample from each report", func(t *testing.T) {
-			var (
-				zero        Snapshot
-				lengthName  = string(proto.MessageName(new(metricsgrpc.EventStreamLength)))
-				bindingName = string(proto.MessageName(new(metricsgrpc.AggregateInstanceEventStreamBindings)))
-				m           = NewMeasurement(ClusterManifest)
-			)
+			var zero Snapshot
 
+			m := measurementOf(t, lengthName, bindingName)
 			m.Observe([]byte("a"), new(metricsgrpc.EventStreamLength))
 			m.Observe([]byte("b"), new(metricsgrpc.AggregateInstanceEventStreamBindings))
 
@@ -37,8 +58,16 @@ func TestMeasurement(t *testing.T) {
 			}
 		})
 
+		t.Run("it panics if the group does not report the metric", func(t *testing.T) {
+			m := measurementOf(t, lengthName)
+
+			xtesting.ExpectPanic(t, func() {
+				m.Observe(nil, new(metricsgrpc.AggregateInstanceEventStreamBindings))
+			})
+		})
+
 		t.Run("it panics if the measurement already has a sample of the metric and subject", func(t *testing.T) {
-			m := NewMeasurement(ClusterManifest)
+			m := measurementOf(t, lengthName)
 			value := new(metricsgrpc.EventStreamLength)
 			m.Observe(nil, value)
 

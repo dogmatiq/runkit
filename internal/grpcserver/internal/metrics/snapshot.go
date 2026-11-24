@@ -34,9 +34,9 @@ type Snapshot struct {
 
 // ChangesSince returns, in any order, the messages that bring a reader of the
 // earlier snapshot up to date. It returns a Sample for each sample that is new
-// or replaces one, and a Tombstone for each sample that has gone. A sample has
-// gone when the earlier snapshot has it and this snapshot leaves out its metric
-// and subject. Every Tombstone has the revision of this snapshot.
+// or replaces one, and a [metricsgrpc.WatchMetricsResponse_Tombstone] for each
+// sample that the earlier snapshot has and this snapshot leaves out. Every
+// Tombstone has the revision of this snapshot.
 func (s Snapshot) ChangesSince(
 	earlier Snapshot,
 ) iter.Seq[*metricsgrpc.WatchMetricsResponse] {
@@ -74,8 +74,8 @@ func (s Snapshot) ChangesSince(
 }
 
 // AfterMeasuring returns the snapshot that follows the given measurement. The
-// result has exactly the measurement's samples, so a sample of the snapshot that
-// the measurement lacks has gone.
+// result has exactly the measurement's samples, so it drops any sample of the
+// snapshot that the measurement lacks.
 //
 // The samples that differ from the snapshot's get a revision, which is the
 // current time, raised above the snapshot's revision if needed. The result takes

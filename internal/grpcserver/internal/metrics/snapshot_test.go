@@ -2,6 +2,7 @@ package metrics_test
 
 import (
 	"bytes"
+	"context"
 	"iter"
 	"maps"
 	"slices"
@@ -19,6 +20,23 @@ func TestSnapshot(t *testing.T) {
 		lengthName  = string(proto.MessageName(new(metricsgrpc.EventStreamLength)))
 		bindingName = string(proto.MessageName(new(metricsgrpc.AggregateInstanceEventStreamBindings)))
 	)
+
+	// newMeasurement returns a measurement of a group that reports both metrics.
+	newMeasurement := func() *Measurement {
+		group := NewGroup(
+			ClusterManifest,
+			func(context.Context, *Measurement) error { return nil },
+			lengthName,
+			bindingName,
+		)
+
+		m, err := group.Measure(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return m
+	}
 
 	// observeLength reports a length for the given subject.
 	observeLength := func(m *Measurement, subject string, watermark uint64) {
@@ -119,7 +137,7 @@ func TestSnapshot(t *testing.T) {
 
 	t.Run("func AfterMeasuring()", func(t *testing.T) {
 		t.Run("it gives the new samples a revision that grows with each snapshot", func(t *testing.T) {
-			m1 := NewMeasurement(ClusterManifest)
+			m1 := newMeasurement()
 			observeLength(m1, "a", 1)
 
 			first, changed := zero.AfterMeasuring(m1)
@@ -127,7 +145,7 @@ func TestSnapshot(t *testing.T) {
 				t.Fatal("expected a change")
 			}
 
-			m2 := NewMeasurement(ClusterManifest)
+			m2 := newMeasurement()
 			observeLength(m2, "a", 1)
 			observeLength(m2, "b", 2)
 
@@ -147,7 +165,7 @@ func TestSnapshot(t *testing.T) {
 			)
 
 			for i := range 1000 {
-				m := NewMeasurement(ClusterManifest)
+				m := newMeasurement()
 				observeLength(m, "a", uint64(i))
 
 				next, _ := snapshot.AfterMeasuring(m)
@@ -161,12 +179,12 @@ func TestSnapshot(t *testing.T) {
 		})
 
 		t.Run("it keeps the snapshot's sample when the value is the same", func(t *testing.T) {
-			m1 := NewMeasurement(ClusterManifest)
+			m1 := newMeasurement()
 			observeLength(m1, "a", 1)
 
 			first, _ := zero.AfterMeasuring(m1)
 
-			m2 := NewMeasurement(ClusterManifest)
+			m2 := newMeasurement()
 			observeLength(m2, "a", 1)
 
 			next, changed := first.AfterMeasuring(m2)
@@ -178,12 +196,12 @@ func TestSnapshot(t *testing.T) {
 		})
 
 		t.Run("it replaces a sample that has a different value", func(t *testing.T) {
-			m1 := NewMeasurement(ClusterManifest)
+			m1 := newMeasurement()
 			observeLength(m1, "a", 1)
 
 			first, _ := zero.AfterMeasuring(m1)
 
-			m2 := NewMeasurement(ClusterManifest)
+			m2 := newMeasurement()
 			observeLength(m2, "a", 2)
 
 			next, changed := first.AfterMeasuring(m2)
@@ -198,13 +216,13 @@ func TestSnapshot(t *testing.T) {
 		})
 
 		t.Run("it leaves out a subject that the measurement lacks", func(t *testing.T) {
-			m1 := NewMeasurement(ClusterManifest)
+			m1 := newMeasurement()
 			observeLength(m1, "a", 1)
 			observeLength(m1, "b", 2)
 
 			first, _ := zero.AfterMeasuring(m1)
 
-			m2 := NewMeasurement(ClusterManifest)
+			m2 := newMeasurement()
 			observeLength(m2, "b", 2)
 
 			next, changed := first.AfterMeasuring(m2)
@@ -216,12 +234,12 @@ func TestSnapshot(t *testing.T) {
 		})
 
 		t.Run("it leaves out every subject when the measurement is empty", func(t *testing.T) {
-			m1 := NewMeasurement(ClusterManifest)
+			m1 := newMeasurement()
 			observeLength(m1, "a", 1)
 
 			first, _ := zero.AfterMeasuring(m1)
 
-			next, changed := first.AfterMeasuring(NewMeasurement(ClusterManifest))
+			next, changed := first.AfterMeasuring(newMeasurement())
 			if !changed {
 				t.Fatal("expected a change")
 			}
@@ -232,7 +250,7 @@ func TestSnapshot(t *testing.T) {
 
 	t.Run("func ChangesSince()", func(t *testing.T) {
 		t.Run("it returns a sample for every sample when the earlier snapshot is the zero value", func(t *testing.T) {
-			m := NewMeasurement(ClusterManifest)
+			m := newMeasurement()
 			observeLength(m, "a", 1)
 			observeLength(m, "b", 2)
 
@@ -243,13 +261,13 @@ func TestSnapshot(t *testing.T) {
 		})
 
 		t.Run("it returns a sample only for the samples that are new or replaced", func(t *testing.T) {
-			m1 := NewMeasurement(ClusterManifest)
+			m1 := newMeasurement()
 			observeLength(m1, "a", 1)
 			observeLength(m1, "b", 2)
 
 			first, _ := zero.AfterMeasuring(m1)
 
-			m2 := NewMeasurement(ClusterManifest)
+			m2 := newMeasurement()
 			observeLength(m2, "a", 1)
 			observeLength(m2, "b", 3)
 			observeLength(m2, "c", 4)
@@ -259,14 +277,14 @@ func TestSnapshot(t *testing.T) {
 			expectSamples(t, next.ChangesSince(first), "b", "c")
 		})
 
-		t.Run("it returns a tombstone with the metric and subject of each sample that has gone", func(t *testing.T) {
-			m1 := NewMeasurement(ClusterManifest)
+		t.Run("it returns a tombstone with the metric and subject of each sample that the snapshot leaves out", func(t *testing.T) {
+			m1 := newMeasurement()
 			observeLength(m1, "a", 1)
 			observeBindings(m1, "b", 2)
 
 			first, _ := zero.AfterMeasuring(m1)
 
-			next, _ := first.AfterMeasuring(NewMeasurement(ClusterManifest))
+			next, _ := first.AfterMeasuring(newMeasurement())
 
 			got := tombstonesOf(next.ChangesSince(first))
 			names := ClusterManifest.Names()
@@ -284,27 +302,27 @@ func TestSnapshot(t *testing.T) {
 			}
 		})
 
-		t.Run("it gives each tombstone a revision above that of the sample that has gone", func(t *testing.T) {
-			m1 := NewMeasurement(ClusterManifest)
+		t.Run("it gives each tombstone a revision above that of the sample that the snapshot leaves out", func(t *testing.T) {
+			m1 := newMeasurement()
 			observeLength(m1, "a", 1)
 
 			first, _ := zero.AfterMeasuring(m1)
 
-			next, _ := first.AfterMeasuring(NewMeasurement(ClusterManifest))
+			next, _ := first.AfterMeasuring(newMeasurement())
 
-			gone := samplesOf(first.ChangesSince(zero))["a"]
+			dropped := samplesOf(first.ChangesSince(zero))["a"]
 			tombstone := tombstonesOf(next.ChangesSince(first))["a"]
 
-			expectRevisionAbove(t, tombstone.GetRevision(), gone.GetRevision())
+			expectRevisionAbove(t, tombstone.GetRevision(), dropped.GetRevision())
 		})
 
 		t.Run("it returns no message for a subject that came and went between the snapshots", func(t *testing.T) {
-			m1 := NewMeasurement(ClusterManifest)
+			m1 := newMeasurement()
 			observeLength(m1, "a", 1)
 
 			middle, _ := zero.AfterMeasuring(m1)
 
-			last, _ := middle.AfterMeasuring(NewMeasurement(ClusterManifest))
+			last, _ := middle.AfterMeasuring(newMeasurement())
 
 			expectNoChanges(t, last.ChangesSince(zero))
 		})

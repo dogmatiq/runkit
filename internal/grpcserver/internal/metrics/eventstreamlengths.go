@@ -10,10 +10,20 @@ import (
 	"github.com/dogmatiq/runkit/internal/x/xsql"
 )
 
-// MeasureEventStreamLengths reports the [metricsgrpc.EventStreamLength] metric
-// for each event stream to the measurement. The subject of each report is the
-// stream's ID.
-func MeasureEventStreamLengths(
+// EventStreamLengths returns the group that reports the
+// [metricsgrpc.EventStreamLength] metric for each event stream. The subject of
+// each report is the stream's ID.
+func EventStreamLengths(q xsql.Querier) Group {
+	return NewGroup(
+		ClusterManifest,
+		func(ctx context.Context, m *Measurement) error {
+			return measureEventStreamLengths(ctx, q, m)
+		},
+		nameOf[metricsgrpc.EventStreamLength](),
+	)
+}
+
+func measureEventStreamLengths(
 	ctx context.Context,
 	q xsql.Querier,
 	m *Measurement,
