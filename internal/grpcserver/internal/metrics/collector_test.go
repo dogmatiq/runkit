@@ -19,16 +19,16 @@ import (
 	. "github.com/dogmatiq/runkit/internal/grpcserver/internal/metrics"
 )
 
-func TestReporter(t *testing.T) {
+func TestCollector(t *testing.T) {
 	var (
 		zero        Snapshot
 		lengthName  = string(proto.MessageName(new(metricsgrpc.EventStreamLength)))
 		bindingName = string(proto.MessageName(new(metricsgrpc.AggregateInstanceEventStreamBindings)))
 	)
 
-	// newReporter returns a reporter of the given groups.
-	newReporter := func(t testing.TB, groups ...Group) *Reporter {
-		return &Reporter{
+	// newCollector returns a collector of the given groups.
+	newCollector := func(t testing.TB, groups ...Group) *Collector {
+		return &Collector{
 			Groups:              groups,
 			MinInterval:         time.Second,
 			MaxDutyCycle:        1,
@@ -97,7 +97,7 @@ func TestReporter(t *testing.T) {
 		)
 	}
 
-	// settle waits until the reporter can do no more without time passing, then
+	// settle waits until the collector can do no more without time passing, then
 	// returns its latest result.
 	settle := func(result cosyne.ObservableR[Result]) Result {
 		synctest.Wait()
@@ -143,7 +143,7 @@ func TestReporter(t *testing.T) {
 	t.Run("func Acquire()", func(t *testing.T) {
 		t.Run("it publishes the samples of every group", func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				r := newReporter(
+				r := newCollector(
 					t,
 					constantLengthsGroup(1),
 					bindingsGroup(),
@@ -161,7 +161,7 @@ func TestReporter(t *testing.T) {
 
 		t.Run("it publishes the samples of a group without waiting for the other groups", func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				r := newReporter(
+				r := newCollector(
 					t,
 					constantLengthsGroup(1),
 					blockedGroup(),
@@ -181,7 +181,7 @@ func TestReporter(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				var calls atomic.Uint64
 
-				r := newReporter(
+				r := newCollector(
 					t,
 					lengthsGroup(func() (uint64, error) {
 						return calls.Add(1), nil
@@ -207,7 +207,7 @@ func TestReporter(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				var calls atomic.Uint64
 
-				r := newReporter(
+				r := newCollector(
 					t,
 					lengthsGroup(func() (uint64, error) {
 						return calls.Add(1), nil
@@ -244,7 +244,7 @@ func TestReporter(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				var calls atomic.Uint64
 
-				r := newReporter(
+				r := newCollector(
 					t,
 					lengthsGroup(func() (uint64, error) {
 						return calls.Add(1), nil
@@ -273,7 +273,7 @@ func TestReporter(t *testing.T) {
 
 				// The first measurement reports a sample, and the later ones wait,
 				// so the second run can't report one before the test looks.
-				r := newReporter(
+				r := newCollector(
 					t,
 					NewGroup(
 						ClusterManifest,
@@ -318,7 +318,7 @@ func TestReporter(t *testing.T) {
 
 				// The first measurement ignores its context, so it ends after the
 				// caller releases the result. Every later one waits.
-				r := newReporter(
+				r := newCollector(
 					t,
 					NewGroup(
 						ClusterManifest,
@@ -357,7 +357,7 @@ func TestReporter(t *testing.T) {
 
 				select {
 				case <-acquired:
-					t.Fatal("the reporter started measuring before the earlier run ended")
+					t.Fatal("the collector started measuring before the earlier run ended")
 				default:
 				}
 
@@ -377,7 +377,7 @@ func TestReporter(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
 					var calls atomic.Uint64
 
-					r := newReporter(
+					r := newCollector(
 						t,
 						lengthsGroup(func() (uint64, error) {
 							if calls.Add(1) > 1 {
@@ -408,7 +408,7 @@ func TestReporter(t *testing.T) {
 					var calls atomic.Uint64
 					cause := errors.New("<transient>")
 
-					r := newReporter(
+					r := newCollector(
 						t,
 						lengthsGroup(func() (uint64, error) {
 							if calls.Add(1) > 1 {
@@ -438,7 +438,7 @@ func TestReporter(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
 					cause := errors.New("<deterministic>")
 
-					r := newReporter(
+					r := newCollector(
 						t,
 						lengthsGroup(func() (uint64, error) {
 							return 0, xerrors.Deterministic(cause)
@@ -472,7 +472,7 @@ func TestReporter(t *testing.T) {
 
 					var mode atomic.Int32
 
-					r := newReporter(
+					r := newCollector(
 						t,
 						lengthsGroup(func() (uint64, error) {
 							switch mode.Load() {
@@ -524,7 +524,7 @@ func TestReporter(t *testing.T) {
 
 			t.Run("it keeps measuring the other groups", func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
-					r := newReporter(
+					r := newCollector(
 						t,
 						lengthsGroup(func() (uint64, error) {
 							return 0, xerrors.Deterministic(errors.New("<deterministic>"))
@@ -548,7 +548,7 @@ func TestReporter(t *testing.T) {
 		})
 
 		t.Run("it panics if the minimum interval is not positive", func(t *testing.T) {
-			r := newReporter(
+			r := newCollector(
 				t,
 				constantLengthsGroup(1),
 			)
@@ -558,7 +558,7 @@ func TestReporter(t *testing.T) {
 		})
 
 		t.Run("it panics if the maximum duty cycle is not above 0", func(t *testing.T) {
-			r := newReporter(
+			r := newCollector(
 				t,
 				constantLengthsGroup(1),
 			)
@@ -568,7 +568,7 @@ func TestReporter(t *testing.T) {
 		})
 
 		t.Run("it panics if the maximum duty cycle is above 1", func(t *testing.T) {
-			r := newReporter(
+			r := newCollector(
 				t,
 				constantLengthsGroup(1),
 			)
@@ -578,7 +578,7 @@ func TestReporter(t *testing.T) {
 		})
 
 		t.Run("it panics if two groups report the same metric", func(t *testing.T) {
-			r := newReporter(
+			r := newCollector(
 				t,
 				constantLengthsGroup(1),
 				constantLengthsGroup(2),
