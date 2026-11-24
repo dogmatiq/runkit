@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/dogmatiq/protobuf/metricsgrpc"
+	"github.com/dogmatiq/runkit/internal/x/xtesting"
 	"google.golang.org/protobuf/proto"
 
 	. "github.com/dogmatiq/runkit/internal/grpcserver/internal/metrics"
@@ -21,13 +22,13 @@ func TestSnapshot(t *testing.T) {
 		bindingName = string(proto.MessageName(new(metricsgrpc.AggregateInstanceEventStreamBindings)))
 	)
 
-	// newMeasurement returns a measurement of a group that reports both metrics.
-	newMeasurement := func() *Measurement {
+	// newMeasurementOf returns a measurement of a group that reports the metrics
+	// with the given names.
+	newMeasurementOf := func(metrics ...string) *Measurement {
 		group := NewGroup(
 			ClusterManifest,
 			func(context.Context, *Measurement) error { return nil },
-			lengthName,
-			bindingName,
+			metrics...,
 		)
 
 		m, err := group.Measure(t.Context())
@@ -36,6 +37,11 @@ func TestSnapshot(t *testing.T) {
 		}
 
 		return m
+	}
+
+	// newMeasurement returns a measurement of a group that reports both metrics.
+	newMeasurement := func() *Measurement {
+		return newMeasurementOf(lengthName, bindingName)
 	}
 
 	// observeLength reports a length for the given subject.
@@ -325,6 +331,71 @@ func TestSnapshot(t *testing.T) {
 			last, _ := middle.AfterMeasuring(newMeasurement())
 
 			expectNoChanges(t, last.ChangesSince(zero))
+		})
+	})
+
+	t.Run("func Merge()", func(t *testing.T) {
+		// lengths and bindings return a snapshot of one group's samples, for each
+		// of the two groups.
+		lengths := func(previous Snapshot, subjects ...string) Snapshot {
+			m := newMeasurementOf(lengthName)
+			for _, subject := range subjects {
+				observeLength(m, subject, 1)
+			}
+
+			next, _ := previous.AfterMeasuring(m)
+			return next
+		}
+
+		bindings := func(previous Snapshot, count uint64, subjects ...string) Snapshot {
+			m := newMeasurementOf(bindingName)
+			for _, subject := range subjects {
+				observeBindings(m, subject, count)
+			}
+
+			next, _ := previous.AfterMeasuring(m)
+			return next
+		}
+
+		t.Run("it has the samples of every snapshot", func(t *testing.T) {
+			merged := Merge(lengths(zero, "a"), bindings(zero, 1, "b"))
+
+			expectSamples(t, merged.ChangesSince(zero), "a", "b")
+		})
+
+		t.Run("it has no samples when it is given no snapshots", func(t *testing.T) {
+			expectNoChanges(t, Merge().ChangesSince(zero))
+		})
+
+		t.Run("it reports no change for the samples held by both merges", func(t *testing.T) {
+			l := lengths(zero, "a")
+			b1 := bindings(zero, 1, "b")
+			b2 := bindings(b1, 2, "b")
+
+			expectSamples(t, Merge(l, b2).ChangesSince(Merge(l, b1)), "b")
+		})
+
+		t.Run("it gives a tombstone a revision above that of its sample", func(t *testing.T) {
+			l := lengths(zero, "a")
+			b1 := bindings(zero, 1, "b")
+			b2 := bindings(b1, 1)
+
+			// Merge the snapshots in either order, so that the one with the
+			// highest revision is first in one merge and last in the other.
+			before := Merge(l, b1)
+			dropped := samplesOf(before.ChangesSince(zero))["b"]
+
+			for _, after := range []Snapshot{Merge(l, b2), Merge(b2, l)} {
+				tombstone := tombstonesOf(after.ChangesSince(before))["b"]
+
+				expectRevisionAbove(t, tombstone.GetRevision(), dropped.GetRevision())
+			}
+		})
+
+		t.Run("it panics if two snapshots have a sample of the same metric and subject", func(t *testing.T) {
+			xtesting.ExpectPanic(t, func() {
+				Merge(lengths(zero, "a"), lengths(zero, "a"))
+			})
 		})
 	})
 }

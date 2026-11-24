@@ -3,6 +3,7 @@ package metrics
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"iter"
 	"time"
 
@@ -25,8 +26,8 @@ func keyOf(s *metricsgrpc.WatchMetricsResponse_Sample) sampleKey {
 // one for each metric and subject.
 //
 // The zero value is the snapshot before the first measurement.
-// [Snapshot.AfterMeasuring] returns each later snapshot. A snapshot stays the
-// same after that, so any number of readers can hold the same one.
+// [Snapshot.AfterMeasuring] and [Merge] return every other snapshot. A snapshot
+// stays the same after that, so any number of readers can hold the same one.
 type Snapshot struct {
 	samples  map[sampleKey]*metricsgrpc.WatchMetricsResponse_Sample
 	revision uint64
@@ -115,6 +116,50 @@ func (s Snapshot) AfterMeasuring(m *Measurement) (Snapshot, bool) {
 	}
 
 	return Snapshot{next, revision}, true
+}
+
+// Merge returns a snapshot with the samples of every given snapshot. Given
+// none, it returns a snapshot with no samples.
+//
+// The result holds the given snapshots' own samples, not copies. Two merges that
+// hold one sample therefore have no change between them for that sample in
+// [Snapshot.ChangesSince].
+//
+// The revision of the result is the highest revision among the given snapshots.
+// When a merge lacks any sample of the merge before it, the Tombstone for the
+// sample has a revision above the sample's.
+//
+// It panics if two snapshots have a sample of the same metric and subject.
+func Merge(snapshots ...Snapshot) Snapshot {
+	var merged Snapshot
+
+	count := 0
+	for _, s := range snapshots {
+		count += len(s.samples)
+	}
+
+	merged.samples = make(
+		map[sampleKey]*metricsgrpc.WatchMetricsResponse_Sample,
+		count,
+	)
+
+	for _, s := range snapshots {
+		for key, sample := range s.samples {
+			if _, ok := merged.samples[key]; ok {
+				panic(fmt.Sprintf(
+					"two snapshots have a sample of metric %d and subject %x",
+					key.MetricIndex,
+					key.Subject,
+				))
+			}
+
+			merged.samples[key] = sample
+		}
+
+		merged.revision = max(merged.revision, s.revision)
+	}
+
+	return merged
 }
 
 // encodeRevision returns the revision as a fixed-width, big-endian integer.
