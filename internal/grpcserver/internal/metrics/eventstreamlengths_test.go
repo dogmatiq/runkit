@@ -45,12 +45,15 @@ func TestMeasureEventStreamLengths(t *testing.T) {
 				Build(),
 		}
 
-		samples := measurement.Samples()
-		if len(samples) != len(want) {
-			t.Fatalf("got %d samples, want %d", len(samples), len(want))
-		}
+		var zero Snapshot
 
-		for _, sample := range samples {
+		next, _ := zero.AfterMeasuring(measurement)
+		count := 0
+
+		for message := range next.ChangesSince(zero) {
+			sample := message.GetSample()
+			count++
+
 			var got metricsgrpc.EventStreamLength
 			if err := proto.Unmarshal(sample.GetValue(), &got); err != nil {
 				t.Fatal(err)
@@ -65,6 +68,10 @@ func TestMeasureEventStreamLengths(t *testing.T) {
 				)
 			}
 		}
+
+		if count != len(want) {
+			t.Fatalf("got %d samples, want %d", count, len(want))
+		}
 	})
 
 	t.Run("it reports nothing when there are no event streams", func(t *testing.T) {
@@ -76,8 +83,10 @@ func TestMeasureEventStreamLengths(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		if got := measurement.Samples(); len(got) != 0 {
-			t.Fatalf("got %v, want no samples", got)
+		var zero Snapshot
+
+		if _, changed := zero.AfterMeasuring(measurement); changed {
+			t.Fatal("expected no samples")
 		}
 	})
 

@@ -4,63 +4,47 @@ import (
 	"testing"
 
 	"github.com/dogmatiq/protobuf/metricsgrpc"
-	"github.com/dogmatiq/protobuf/uuidpb"
 	"github.com/dogmatiq/runkit/internal/x/xtesting"
+	"google.golang.org/protobuf/proto"
 
 	. "github.com/dogmatiq/runkit/internal/grpcserver/internal/metrics"
 )
 
 func TestMeasurement(t *testing.T) {
-	t.Run("it has no samples at first", func(t *testing.T) {
-		if got := NewMeasurement(ClusterManifest).Samples(); len(got) != 0 {
-			t.Fatalf("got %v, want no samples", got)
-		}
-	})
-
-	t.Run("it builds a sample from each report, in order", func(t *testing.T) {
-		m := NewMeasurement(ClusterManifest)
-
-		for _, subject := range []string{"a", "b"} {
-			m.Observe(
-				[]byte(subject),
-				metricsgrpc.NewEventStreamLengthBuilder().
-					WithEventStreamId(uuidpb.Generate()).
-					Build(),
+	t.Run("func Observe()", func(t *testing.T) {
+		t.Run("it builds a sample from each report", func(t *testing.T) {
+			var (
+				zero        Snapshot
+				lengthName  = string(proto.MessageName(new(metricsgrpc.EventStreamLength)))
+				bindingName = string(proto.MessageName(new(metricsgrpc.AggregateInstanceEventStreamBindings)))
+				m           = NewMeasurement(ClusterManifest)
 			)
-		}
 
-		got := m.Samples()
-		if len(got) != 2 {
-			t.Fatalf("got %d samples, want 2", len(got))
-		}
+			m.Observe([]byte("a"), new(metricsgrpc.EventStreamLength))
+			m.Observe([]byte("b"), new(metricsgrpc.AggregateInstanceEventStreamBindings))
 
-		for i, want := range []string{"a", "b"} {
-			if string(got[i].GetSubject()) != want {
-				t.Fatalf("sample %d: got subject %q, want %q", i, got[i].GetSubject(), want)
+			next, _ := zero.AfterMeasuring(m)
+			names := ClusterManifest.Names()
+			got := map[string]string{}
+
+			for message := range next.ChangesSince(zero) {
+				sample := message.GetSample()
+				got[string(sample.GetSubject())] = names[sample.GetMetricIndex()]
 			}
-		}
-	})
 
-	t.Run("it panics if the metric is not in the manifest", func(t *testing.T) {
-		xtesting.ExpectPanic(t, func() {
-			NewMeasurement(NodeManifest).Observe(
-				nil,
-				new(metricsgrpc.EventStreamLength),
-			)
+			if len(got) != 2 || got["a"] != lengthName || got["b"] != bindingName {
+				t.Fatalf("got metrics %v, want a: %q and b: %q", got, lengthName, bindingName)
+			}
 		})
-	})
 
-	t.Run("it returns a copy of its samples", func(t *testing.T) {
-		m := NewMeasurement(ClusterManifest)
-		m.Observe(
-			nil,
-			new(metricsgrpc.EventStreamLength),
-		)
+		t.Run("it panics if the measurement already has a sample of the metric and subject", func(t *testing.T) {
+			m := NewMeasurement(ClusterManifest)
+			value := new(metricsgrpc.EventStreamLength)
+			m.Observe(nil, value)
 
-		m.Samples()[0] = nil
-
-		if m.Samples()[0] == nil {
-			t.Fatal("changing the result changed the measurement")
-		}
+			xtesting.ExpectPanic(t, func() {
+				m.Observe(nil, value)
+			})
+		})
 	})
 }
