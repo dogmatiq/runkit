@@ -67,6 +67,15 @@ const (
 	// commands and events, and no option says how far apart those bursts are.
 	connectionMaxIdleTime = 1 * time.Minute
 
+	// metricsMinInterval is the shortest time between the starts of two
+	// measurements of the same group of the engine's metrics, while a client is
+	// watching them.
+	metricsMinInterval = time.Second
+
+	// metricsMaxDutyCycle is the largest fraction of the time during which the
+	// engine measures a group of its metrics, while a client is watching them.
+	metricsMaxDutyCycle = 0.1
+
 	// eventStreamCacheSize is the number of recent events cached per event
 	// stream for delivery to consumers that are keeping up with the stream.
 	eventStreamCacheSize = 100
@@ -389,6 +398,14 @@ func (e *Engine) Run(ctx context.Context) error {
 				// application.
 				EventStreams:    localEventStreams,
 				MaxSegmentBytes: eventStreamMaxSegmentBytes,
+			},
+			MetricsAPI: &grpcserver.MetricsService{
+				DB:                  e.db,
+				NodeID:              e.nodeID,
+				MinInterval:         metricsMinInterval,
+				MaxDutyCycle:        metricsMaxDutyCycle,
+				EngineFailurePolicy: e.engineFailurePolicy,
+				EngineLogger:        e.engineLogger,
 			},
 			Options:             e.grpcOptions,
 			EngineFailurePolicy: e.engineFailurePolicy,
