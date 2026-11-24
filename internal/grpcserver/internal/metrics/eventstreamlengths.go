@@ -11,12 +11,12 @@ import (
 )
 
 // MeasureEventStreamLengths reports the [metricsgrpc.EventStreamLength] metric
-// for each event stream to the observer. The subject of each report is the
+// for each event stream to the measurement. The subject of each report is the
 // stream's ID.
 func MeasureEventStreamLengths(
 	ctx context.Context,
 	q xsql.Querier,
-	observer Observer,
+	m *Measurement,
 ) error {
 	rows, err := q.QueryContext(
 		ctx,
@@ -40,7 +40,7 @@ func MeasureEventStreamLengths(
 			return fmt.Errorf("unable to scan event stream: %w", err)
 		}
 
-		observer.Observe(
+		m.Observe(
 			id[:],
 			metricsgrpc.NewEventStreamLengthBuilder().
 				WithEventStreamId(uuidpb.FromStd(id)).

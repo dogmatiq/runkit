@@ -13,15 +13,8 @@ import (
 	. "github.com/dogmatiq/runkit/internal/grpcserver/internal/metrics"
 )
 
-// observations holds the values that it observes, by subject.
-type observations map[string]proto.Message
-
-func (o observations) Observe(subject []byte, value proto.Message) {
-	o[string(subject)] = value
-}
-
 func TestMeasureEventStreamLengths(t *testing.T) {
-	t.Run("it observes the length of each event stream", func(t *testing.T) {
+	t.Run("it reports the length of each event stream", func(t *testing.T) {
 		db := xtesting.NewDatabase(t)
 
 		empty := xtesting.CreateEventStream(t, db)
@@ -35,13 +28,13 @@ func TestMeasureEventStreamLengths(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		got := observations{}
+		measurement := NewMeasurement(ClusterManifest)
 
-		if err := MeasureEventStreamLengths(t.Context(), db, got); err != nil {
+		if err := MeasureEventStreamLengths(t.Context(), db, measurement); err != nil {
 			t.Fatal(err)
 		}
 
-		want := observations{
+		want := map[string]proto.Message{
 			string(empty[:]): metricsgrpc.NewEventStreamLengthBuilder().
 				WithEventStreamId(uuidpb.FromStd(empty)).
 				WithWatermark(0).
@@ -52,28 +45,39 @@ func TestMeasureEventStreamLengths(t *testing.T) {
 				Build(),
 		}
 
-		if len(got) != len(want) {
-			t.Fatalf("got %d observations, want %d", len(got), len(want))
+		samples := measurement.Samples()
+		if len(samples) != len(want) {
+			t.Fatalf("got %d samples, want %d", len(samples), len(want))
 		}
 
-		for subject, value := range want {
-			if !proto.Equal(got[subject], value) {
-				t.Fatalf("got %v, want %v", got[subject], value)
+		for _, sample := range samples {
+			var got metricsgrpc.EventStreamLength
+			if err := proto.Unmarshal(sample.GetValue(), &got); err != nil {
+				t.Fatal(err)
+			}
+
+			if !proto.Equal(&got, want[string(sample.GetSubject())]) {
+				t.Fatalf(
+					"subject %x: got %v, want %v",
+					sample.GetSubject(),
+					&got,
+					want[string(sample.GetSubject())],
+				)
 			}
 		}
 	})
 
-	t.Run("it observes nothing when there are no event streams", func(t *testing.T) {
+	t.Run("it reports nothing when there are no event streams", func(t *testing.T) {
 		db := xtesting.NewDatabase(t)
 
-		got := observations{}
+		measurement := NewMeasurement(ClusterManifest)
 
-		if err := MeasureEventStreamLengths(t.Context(), db, got); err != nil {
+		if err := MeasureEventStreamLengths(t.Context(), db, measurement); err != nil {
 			t.Fatal(err)
 		}
 
-		if len(got) != 0 {
-			t.Fatalf("got %v, want no observations", got)
+		if got := measurement.Samples(); len(got) != 0 {
+			t.Fatalf("got %v, want no samples", got)
 		}
 	})
 
@@ -83,7 +87,7 @@ func TestMeasureEventStreamLengths(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
 
-		if err := MeasureEventStreamLengths(ctx, db, observations{}); err == nil {
+		if err := MeasureEventStreamLengths(ctx, db, NewMeasurement(ClusterManifest)); err == nil {
 			t.Fatal("expected an error")
 		}
 	})
