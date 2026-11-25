@@ -132,8 +132,8 @@ func (s *MetricsService) watch(
 		return fmt.Errorf("unable to send preamble: %w", err)
 	}
 
-	// sent is the snapshot that the call last sent the changes of.
-	var sent metrics.Snapshot
+	// sent is the sample set that the call last sent the changes of.
+	var sent metrics.SampleSet
 
 	for {
 		latest, changed := result.Load()
@@ -147,13 +147,13 @@ func (s *MetricsService) watch(
 			)
 		}
 
-		for message := range latest.Snapshot.ChangesSince(sent) {
+		for message := range latest.Samples.ChangesSince(sent) {
 			if err := res.Send(message); err != nil {
 				return fmt.Errorf("unable to send sample: %w", err)
 			}
 		}
 
-		sent = latest.Snapshot
+		sent = latest.Samples
 
 		select {
 		case <-res.Context().Done():

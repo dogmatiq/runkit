@@ -15,9 +15,9 @@ import (
 	. "github.com/dogmatiq/runkit/internal/grpcserver/internal/metrics"
 )
 
-func TestSnapshot(t *testing.T) {
+func TestSampleSet(t *testing.T) {
 	var (
-		zero        Snapshot
+		zero        SampleSet
 		lengthName  = string(proto.MessageName(new(metricsgrpc.EventStreamLength)))
 		bindingName = string(proto.MessageName(new(metricsgrpc.AggregateInstanceEventStreamBindings)))
 	)
@@ -142,7 +142,7 @@ func TestSnapshot(t *testing.T) {
 	}
 
 	t.Run("func AfterMeasuring()", func(t *testing.T) {
-		t.Run("it gives the new samples a revision that grows with each snapshot", func(t *testing.T) {
+		t.Run("it gives the new samples a revision that grows with each sample set", func(t *testing.T) {
 			m1 := newMeasurement()
 			observeLength(m1, "a", 1)
 
@@ -164,27 +164,27 @@ func TestSnapshot(t *testing.T) {
 			expectRevisionAbove(t, b.GetRevision(), a.GetRevision())
 		})
 
-		t.Run("it raises each revision above the previous one, however quickly the snapshots follow", func(t *testing.T) {
+		t.Run("it raises each revision above the previous one, however quickly the sample sets follow", func(t *testing.T) {
 			var (
-				snapshot Snapshot
-				previous []byte
+				sampleSet SampleSet
+				previous  []byte
 			)
 
 			for i := range 1000 {
 				m := newMeasurement()
 				observeLength(m, "a", uint64(i))
 
-				next, _ := snapshot.AfterMeasuring(m)
-				current := samplesOf(next.ChangesSince(snapshot))["a"].GetRevision()
+				next, _ := sampleSet.AfterMeasuring(m)
+				current := samplesOf(next.ChangesSince(sampleSet))["a"].GetRevision()
 
 				expectRevisionAbove(t, current, previous)
 
-				snapshot = next
+				sampleSet = next
 				previous = current
 			}
 		})
 
-		t.Run("it keeps the snapshot's sample when the value is the same", func(t *testing.T) {
+		t.Run("it keeps the sample set's sample when the value is the same", func(t *testing.T) {
 			m1 := newMeasurement()
 			observeLength(m1, "a", 1)
 
@@ -255,7 +255,7 @@ func TestSnapshot(t *testing.T) {
 	})
 
 	t.Run("func ChangesSince()", func(t *testing.T) {
-		t.Run("it returns a sample for every sample when the earlier snapshot is the zero value", func(t *testing.T) {
+		t.Run("it returns a sample for every sample when the earlier sample set is the zero value", func(t *testing.T) {
 			m := newMeasurement()
 			observeLength(m, "a", 1)
 			observeLength(m, "b", 2)
@@ -283,7 +283,7 @@ func TestSnapshot(t *testing.T) {
 			expectSamples(t, next.ChangesSince(first), "b", "c")
 		})
 
-		t.Run("it returns a tombstone with the metric and subject of each sample that the snapshot leaves out", func(t *testing.T) {
+		t.Run("it returns a tombstone with the metric and subject of each sample that the sample set leaves out", func(t *testing.T) {
 			m1 := newMeasurement()
 			observeLength(m1, "a", 1)
 			observeBindings(m1, "b", 2)
@@ -308,7 +308,7 @@ func TestSnapshot(t *testing.T) {
 			}
 		})
 
-		t.Run("it gives each tombstone a revision above that of the sample that the snapshot leaves out", func(t *testing.T) {
+		t.Run("it gives each tombstone a revision above that of the sample that the sample set leaves out", func(t *testing.T) {
 			m1 := newMeasurement()
 			observeLength(m1, "a", 1)
 
@@ -322,7 +322,7 @@ func TestSnapshot(t *testing.T) {
 			expectRevisionAbove(t, tombstone.GetRevision(), dropped.GetRevision())
 		})
 
-		t.Run("it returns no message for a subject that came and went between the snapshots", func(t *testing.T) {
+		t.Run("it returns no message for a subject that came and went between the sample sets", func(t *testing.T) {
 			m1 := newMeasurement()
 			observeLength(m1, "a", 1)
 
@@ -335,9 +335,9 @@ func TestSnapshot(t *testing.T) {
 	})
 
 	t.Run("func Merge()", func(t *testing.T) {
-		// lengths and bindings return a snapshot of one group's samples, for each
+		// lengths and bindings return a sample set of one group's samples, for each
 		// of the two groups.
-		lengths := func(previous Snapshot, subjects ...string) Snapshot {
+		lengths := func(previous SampleSet, subjects ...string) SampleSet {
 			m := newMeasurementOf(lengthName)
 			for _, subject := range subjects {
 				observeLength(m, subject, 1)
@@ -347,7 +347,7 @@ func TestSnapshot(t *testing.T) {
 			return next
 		}
 
-		bindings := func(previous Snapshot, count uint64, subjects ...string) Snapshot {
+		bindings := func(previous SampleSet, count uint64, subjects ...string) SampleSet {
 			m := newMeasurementOf(bindingName)
 			for _, subject := range subjects {
 				observeBindings(m, subject, count)
@@ -357,13 +357,13 @@ func TestSnapshot(t *testing.T) {
 			return next
 		}
 
-		t.Run("it has the samples of every snapshot", func(t *testing.T) {
+		t.Run("it has the samples of every sample set", func(t *testing.T) {
 			merged := Merge(lengths(zero, "a"), bindings(zero, 1, "b"))
 
 			expectSamples(t, merged.ChangesSince(zero), "a", "b")
 		})
 
-		t.Run("it has no samples when it is given no snapshots", func(t *testing.T) {
+		t.Run("it has no samples when it is given no sample sets", func(t *testing.T) {
 			expectNoChanges(t, Merge().ChangesSince(zero))
 		})
 
@@ -380,19 +380,19 @@ func TestSnapshot(t *testing.T) {
 			b1 := bindings(zero, 1, "b")
 			b2 := bindings(b1, 1)
 
-			// Merge the snapshots in either order, so that the one with the
+			// Merge the sample sets in either order, so that the one with the
 			// highest revision is first in one merge and last in the other.
 			before := Merge(l, b1)
 			dropped := samplesOf(before.ChangesSince(zero))["b"]
 
-			for _, after := range []Snapshot{Merge(l, b2), Merge(b2, l)} {
+			for _, after := range []SampleSet{Merge(l, b2), Merge(b2, l)} {
 				tombstone := tombstonesOf(after.ChangesSince(before))["b"]
 
 				expectRevisionAbove(t, tombstone.GetRevision(), dropped.GetRevision())
 			}
 		})
 
-		t.Run("it panics if two snapshots have a sample of the same metric and subject", func(t *testing.T) {
+		t.Run("it panics if two sample sets have a sample of the same metric and subject", func(t *testing.T) {
 			xtesting.ExpectPanic(t, func() {
 				Merge(lengths(zero, "a"), lengths(zero, "a"))
 			})

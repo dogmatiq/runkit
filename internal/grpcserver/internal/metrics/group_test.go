@@ -29,7 +29,7 @@ func TestGroup(t *testing.T) {
 
 	t.Run("func Measure()", func(t *testing.T) {
 		t.Run("it returns a measurement of what the check reports", func(t *testing.T) {
-			var zero Snapshot
+			var zero SampleSet
 
 			group := NewGroup(
 				ClusterManifest,

@@ -22,24 +22,25 @@ func keyOf(s *metricsgrpc.WatchMetricsResponse_Sample) sampleKey {
 	return sampleKey{s.GetMetricIndex(), string(s.GetSubject())}
 }
 
-// Snapshot holds the samples of the latest measurement that changed anything,
+// SampleSet holds the samples of the latest measurement that changed anything,
 // one for each metric and subject.
 //
-// The zero value is the snapshot before the first measurement.
-// [Snapshot.AfterMeasuring] and [Merge] return every other snapshot. A snapshot
-// stays the same after that, so any number of readers can hold the same one.
-type Snapshot struct {
+// The zero value is the sample set before the first measurement.
+// [SampleSet.AfterMeasuring] and [Merge] return every other sample set. A
+// sample set stays the same after that, so any number of readers can hold the
+// same one.
+type SampleSet struct {
 	samples  map[sampleKey]*metricsgrpc.WatchMetricsResponse_Sample
 	revision uint64
 }
 
 // ChangesSince returns, in any order, the messages that bring a reader of the
-// earlier snapshot up to date. It returns a Sample for each sample that is new
-// or replaces one, and a [metricsgrpc.WatchMetricsResponse_Tombstone] for each
-// sample that the earlier snapshot has and this snapshot leaves out. Every
-// Tombstone has the revision of this snapshot.
-func (s Snapshot) ChangesSince(
-	earlier Snapshot,
+// earlier sample set up to date. It returns a Sample for each sample that is
+// new or replaces one, and a [metricsgrpc.WatchMetricsResponse_Tombstone] for
+// each sample that the earlier sample set has and this sample set leaves out.
+// Every Tombstone has the revision of this sample set.
+func (s SampleSet) ChangesSince(
+	earlier SampleSet,
 ) iter.Seq[*metricsgrpc.WatchMetricsResponse] {
 	return func(yield func(*metricsgrpc.WatchMetricsResponse) bool) {
 		for key, sample := range s.samples {
@@ -74,18 +75,18 @@ func (s Snapshot) ChangesSince(
 	}
 }
 
-// AfterMeasuring returns the snapshot that follows the given measurement. The
+// AfterMeasuring returns the sample set that follows the given measurement. The
 // result has exactly the measurement's samples, so it drops any sample of the
-// snapshot that the measurement lacks.
+// sample set that the measurement lacks.
 //
-// The samples that differ from the snapshot's get a revision, which is the
-// current time, raised above the snapshot's revision if needed. The result takes
-// ownership of them. If a sample has the value of the snapshot's sample for the
-// same metric and subject, the result keeps the snapshot's sample.
+// The samples that differ from the sample set's get a revision, which is the
+// current time, raised above the sample set's revision if needed. The result
+// takes ownership of them. If a sample has the value of the sample set's sample
+// for the same metric and subject, the result keeps the sample set's sample.
 //
-// The second result is true if the result differs from the snapshot. If it is
-// false, the first result is the snapshot itself.
-func (s Snapshot) AfterMeasuring(m *Measurement) (Snapshot, bool) {
+// The second result is true if the result differs from the sample set. If it is
+// false, the first result is the sample set itself.
+func (s SampleSet) AfterMeasuring(m *Measurement) (SampleSet, bool) {
 	revision := max(s.revision+1, uint64(time.Now().UnixNano()))
 	encoded := encodeRevision(revision)
 
@@ -115,26 +116,26 @@ func (s Snapshot) AfterMeasuring(m *Measurement) (Snapshot, bool) {
 		return s, false
 	}
 
-	return Snapshot{next, revision}, true
+	return SampleSet{next, revision}, true
 }
 
-// Merge returns a snapshot with the samples of every given snapshot. Given
-// none, it returns a snapshot with no samples.
+// Merge returns a sample set with the samples of every given sample set. Given
+// none, it returns a sample set with no samples.
 //
-// The result holds the given snapshots' own samples, not copies. Two merges that
-// hold one sample therefore have no change between them for that sample in
-// [Snapshot.ChangesSince].
+// The result holds the given sample sets' own samples, not copies. Two merges
+// that hold one sample therefore have no change between them for that sample in
+// [SampleSet.ChangesSince].
 //
-// The revision of the result is the highest revision among the given snapshots.
-// When a merge lacks any sample of the merge before it, the Tombstone for the
-// sample has a revision above the sample's.
+// The revision of the result is the highest revision among the given sample
+// sets. When a merge lacks any sample of the merge before it, the Tombstone for
+// the sample has a revision above the sample's.
 //
-// It panics if two snapshots have a sample of the same metric and subject.
-func Merge(snapshots ...Snapshot) Snapshot {
-	var merged Snapshot
+// It panics if two sample sets have a sample of the same metric and subject.
+func Merge(sampleSets ...SampleSet) SampleSet {
+	var merged SampleSet
 
 	count := 0
-	for _, s := range snapshots {
+	for _, s := range sampleSets {
 		count += len(s.samples)
 	}
 
@@ -143,11 +144,11 @@ func Merge(snapshots ...Snapshot) Snapshot {
 		count,
 	)
 
-	for _, s := range snapshots {
+	for _, s := range sampleSets {
 		for key, sample := range s.samples {
 			if _, ok := merged.samples[key]; ok {
 				panic(fmt.Sprintf(
-					"two snapshots have a sample of metric %d and subject %x",
+					"two sample sets have a sample of metric %d and subject %x",
 					key.MetricIndex,
 					key.Subject,
 				))

@@ -14,20 +14,21 @@ import (
 
 // Collector measures a list of [Group] values repeatedly while at least one
 // caller is watching, and publishes the [Merge] of the groups' latest
-// [Snapshot] values.
+// [SampleSet] values.
 //
 // A caller starts watching by calling [Collector.Acquire], and stops by
-// releasing the result of that call. While nobody is watching, the collector does
-// not measure and holds no samples.
+// releasing the result of that call. While nobody is watching, the collector
+// does not measure and holds no samples.
 //
 // Each group has its own loop. The loop measures the group with
-// [dutycycle.Run], and publishes the group's snapshot as soon as the group has
-// been measured, without waiting for any other group.
+// [dutycycle.Run], and publishes the group's sample set as soon as the group
+// has been measured, without waiting for any other group.
 //
 // If a group fails, its loop retries the measurement, and the group's last
-// snapshot stays in the published [Result]. When the failures reach the point at
-// which [failure.Streak] logs an ERROR, the collector also publishes the error in
-// the result. The error stays until the group's next successful measurement.
+// sample set stays in the published [Result]. When the failures reach the point
+// at which [failure.Streak] logs an ERROR, the collector also publishes the
+// error in the result. The error stays until the group's next successful
+// measurement.
 type Collector struct {
 	// Groups is the list of groups to measure. No two groups may report the
 	// same metric.
@@ -100,7 +101,7 @@ func (c *Collector) addWatcher() <-chan struct{} {
 	defer c.m.Unlock()
 
 	if c.watchers == 0 {
-		// A new run starts from empty snapshots, so the loops of the earlier run
+		// A new run starts from empty sample sets, so the loops of the earlier run
 		// must have returned. Otherwise one of them could publish its last
 		// measurement into the new run.
 		if c.done != nil {
@@ -230,7 +231,7 @@ func (c *Collector) measureRepeatedly(
 	}
 }
 
-// succeeded publishes the group's snapshot after the given measurement, if it
+// succeeded publishes the group's sample set after the given measurement, if it
 // changed, and clears any error that the group has published.
 func (c *Collector) succeeded(index int, m *Measurement) {
 	c.m.Lock()
@@ -238,8 +239,8 @@ func (c *Collector) succeeded(index int, m *Measurement) {
 
 	result := &c.results[index]
 
-	next, changed := result.Snapshot.AfterMeasuring(m)
-	result.Snapshot = next
+	next, changed := result.Samples.AfterMeasuring(m)
+	result.Samples = next
 
 	if changed || result.Err != nil {
 		result.Err = nil
@@ -256,15 +257,15 @@ func (c *Collector) failed(index int, err error) {
 	c.publish()
 }
 
-// publish stores the merge of the groups' snapshots, and the error of any group
-// that has one, as the latest result. The caller must hold c.m.
+// publish stores the merge of the groups' sample sets, and the error of any
+// group that has one, as the latest result. The caller must hold c.m.
 func (c *Collector) publish() {
 	var err error
 
-	snapshots := make([]Snapshot, len(c.results))
+	sampleSets := make([]SampleSet, len(c.results))
 
 	for i, result := range c.results {
-		snapshots[i] = result.Snapshot
+		sampleSets[i] = result.Samples
 
 		if err == nil {
 			err = result.Err
@@ -273,22 +274,22 @@ func (c *Collector) publish() {
 
 	c.latest.Store(
 		Result{
-			Snapshot: Merge(snapshots...),
-			Err:      err,
+			Samples: Merge(sampleSets...),
+			Err:     err,
 		},
 	)
 }
 
-// Result is a [Snapshot] and the error, if any, of the measuring that produced
+// Result is a [SampleSet] and the error, if any, of the measuring that produced
 // it.
 //
 // A [Collector] keeps one result for each group, and publishes the result of
 // merging them.
 type Result struct {
-	// Snapshot holds the latest samples. It has no samples until a group has
+	// Samples holds the latest samples. It has no samples until a group has
 	// been measured. In a collector's published result, it is the [Merge] of the
-	// groups' snapshots.
-	Snapshot Snapshot
+	// groups' sample sets.
+	Samples SampleSet
 
 	// Err is the error of measuring that has failed for long enough that
 	// [failure.Streak] logged an ERROR, until the next successful measurement.

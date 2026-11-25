@@ -11,9 +11,9 @@ import (
 //
 // A group has a check, which is a function that measures part of the engine and
 // reports each result to a [Measurement]. Each call to the check reports every
-// sample of the group's metrics. The next snapshot drops any sample that a call
-// leaves out, and clients receive a [metricsgrpc.WatchMetricsResponse_Tombstone]
-// for it.
+// sample of the group's metrics. The next sample set drops any sample that a
+// call leaves out, and clients receive a
+// [metricsgrpc.WatchMetricsResponse_Tombstone] for it.
 type Group struct {
 	manifest Manifest
 	check    func(context.Context, *Measurement) error

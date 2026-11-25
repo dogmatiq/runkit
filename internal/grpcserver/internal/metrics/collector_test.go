@@ -21,7 +21,7 @@ import (
 
 func TestCollector(t *testing.T) {
 	var (
-		zero        Snapshot
+		zero        SampleSet
 		lengthName  = string(proto.MessageName(new(metricsgrpc.EventStreamLength)))
 		bindingName = string(proto.MessageName(new(metricsgrpc.AggregateInstanceEventStreamBindings)))
 	)
@@ -109,7 +109,7 @@ func TestCollector(t *testing.T) {
 	subjectsOf := func(r Result) []string {
 		var subjects []string
 
-		for message := range r.Snapshot.ChangesSince(zero) {
+		for message := range r.Samples.ChangesSince(zero) {
 			subjects = append(subjects, string(message.GetSample().GetSubject()))
 		}
 
@@ -122,7 +122,7 @@ func TestCollector(t *testing.T) {
 	watermarkOf := func(t testing.TB, r Result) uint64 {
 		t.Helper()
 
-		for message := range r.Snapshot.ChangesSince(zero) {
+		for message := range r.Samples.ChangesSince(zero) {
 			sample := message.GetSample()
 			if string(sample.GetSubject()) != "a" {
 				continue
@@ -498,7 +498,7 @@ func TestCollector(t *testing.T) {
 						t.Fatal("expected an error")
 					}
 
-					// The measurement succeeds with the value that the snapshot
+					// The measurement succeeds with the value that the sample set
 					// already has.
 					mode.Store(succeeding)
 					time.Sleep(10 * time.Minute)

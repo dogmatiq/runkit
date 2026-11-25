@@ -38,7 +38,7 @@ func TestMeasurement(t *testing.T) {
 
 	t.Run("func Observe()", func(t *testing.T) {
 		t.Run("it builds a sample from each report", func(t *testing.T) {
-			var zero Snapshot
+			var zero SampleSet
 
 			m := measurementOf(t, lengthName, bindingName)
 			m.Observe([]byte("a"), new(metricsgrpc.EventStreamLength))

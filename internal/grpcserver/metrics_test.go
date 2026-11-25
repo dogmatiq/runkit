@@ -522,8 +522,8 @@ func (r *metricsReceiver) receiveSample() []byte {
 	return sample.GetRevision()
 }
 
-// expectTotalLength receives samples until the latest length of each stream adds
-// up to the given total, and returns the revision of the last sample.
+// expectTotalLength receives samples until the latest length of each stream
+// adds up to the given total, and returns the revision of the last sample.
 func (r *metricsReceiver) expectTotalLength(total uint64) []byte {
 	r.T.Helper()
 

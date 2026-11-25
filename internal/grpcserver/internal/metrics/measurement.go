@@ -8,7 +8,7 @@ import (
 )
 
 // Measurement collects the samples that one run of a group's check reports.
-// [Snapshot.AfterMeasuring] returns a snapshot of these samples.
+// [SampleSet.AfterMeasuring] returns a sample set of these samples.
 //
 // [Group.Measure] makes a measurement.
 type Measurement struct {

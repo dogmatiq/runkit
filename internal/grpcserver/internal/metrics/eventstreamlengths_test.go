@@ -44,7 +44,7 @@ func TestEventStreamLengths(t *testing.T) {
 				Build(),
 		}
 
-		var zero Snapshot
+		var zero SampleSet
 
 		next, _ := zero.AfterMeasuring(measurement)
 		count := 0
@@ -81,7 +81,7 @@ func TestEventStreamLengths(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		var zero Snapshot
+		var zero SampleSet
 
 		if _, changed := zero.AfterMeasuring(measurement); changed {
 			t.Fatal("expected no samples")
