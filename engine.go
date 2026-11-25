@@ -23,6 +23,7 @@ import (
 	"github.com/dogmatiq/runkit/internal/eventstream/source"
 	"github.com/dogmatiq/runkit/internal/failure"
 	"github.com/dogmatiq/runkit/internal/grpcserver"
+	"github.com/dogmatiq/runkit/internal/grpcserver/metrics"
 	"github.com/dogmatiq/runkit/internal/messagequeue"
 	"github.com/dogmatiq/runkit/internal/remoteengine"
 	"github.com/dogmatiq/runkit/internal/schema"
@@ -405,7 +406,10 @@ func (e *Engine) Run(ctx context.Context) error {
 				MaxSegmentBytes: eventStreamMaxSegmentBytes,
 			},
 			MetricsAPI: &grpcserver.MetricsService{
-				DB:                  e.db,
+				ClusterGroups: metrics.ClusterGroups(
+					e.db,
+					commandHandlerKeys(e.queueRouter.CommandHandlers),
+				),
 				NodeID:              e.nodeID,
 				ClusterID:           e.clusterID,
 				Application:         e.appConfigPB,

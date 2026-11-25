@@ -73,19 +73,16 @@ What the code shows today:
   between deliveries. The docs say so. The protocol is expected to gain separate
   counts for "warm" and "active" instances, so these two metrics may move to the
   new "active" one later.
-- **Reach.** The gauges of queues, handlers and pending events are
-  `REACH_NODE`. A node reports one of them for a queue, stream or handler only
-  while it owns the workload with that key (`cluster.Node.OwnsWorkload`, the rule
-  that the consumers use). When the node stops owning that workload, or the count
-  falls to nothing, the node sends a zero. The running totals, the in-flight
-  instance counts and the compaction state are `REACH_NODE`.
-  `EventStreamLength` and `AggregateInstanceEventStreamBindings` are
-  `REACH_CLUSTER`, because every node can read them exactly from the database.
-  `ProcessInstanceQueueBindings` is `REACH_NODE`, reported only by the node that
-  owns the workload with the handler's key, for every queue and for the
-  instances bound to none. The
-  samples of all nodes then add up to the cluster's value, and the scan runs
-  once for each handler, not once for each node.
+- **Reach.** The protocol has two calls. The node call describes only the work
+  that the node owns, and the cluster call describes the whole cluster, and any
+  node can serve it. A metric that every node can read exactly from the database
+  belongs to the cluster call, counted for every queue, stream and handler with
+  no ownership rule: `EventStreamLength`,
+  `AggregateInstanceEventStreamBindings`, and the pending, due and failing
+  counts of queues and handlers. The task for each other metric chooses its
+  call. The running totals, the in-flight instance counts and the compaction
+  state are what only a node knows, from its own work, so they are the node
+  call's.
 - **The bindings counter table.** A table keyed by `(handler_key, stream_id)`,
   with a count of instances, goes into the unreleased v2.0.0 schema, so it needs
   no handling of mixed versions. The v2.0.0 migration fills it from the
@@ -162,11 +159,11 @@ What the code shows today:
   implementation is one exported type, in one file of
   [internal/grpcserver](../../internal/grpcserver), which the engine constructs
   and gives to `Server`. It stays a thin layer over the engine's other packages.
-  A package under `internal/grpcserver/internal/` holds only what the metrics
-  service needs: the groups, measurements, sample sets and the collector, in
-  `internal/grpcserver/internal/metrics`. The event-stream service moved into
-  `grpcserver` from `source.Server`, in its own task. The conversion of the
-  application's configuration to `configpb.Application` is
+  The groups, measurements, sample sets and the collector are in the package
+  `internal/grpcserver/metrics`, which is a package of its own so that the
+  engine can build the groups and give them to the service. The event-stream
+  service moved into `grpcserver` from `source.Server`, in its own task. The
+  conversion of the application's configuration to `configpb.Application` is
   `xconfig.FromApplication`, which returns the engine's configuration and the
   `configpb.Application` form together. The engine converts once, and passes the
   result to each service that needs it.
@@ -284,7 +281,7 @@ The engine builds the service with `MinInterval` 1 s and `MaxDutyCycle` 0.1, and
 registers it.
 
 The pipeline is `Group`, `Measurement`, `SampleSet`, then `Collector`, in
-[internal/grpcserver/internal/metrics](../../internal/grpcserver/internal/metrics).
+[internal/grpcserver/metrics](../../internal/grpcserver/metrics).
 The commits are [SampleSet][69b66ab], [Group][6b5d2a7],
 [dutycycle.Run][a2908f9], [Merge][d85d5e5], [Collector][c246401], [its
 rename][dfad5e3] and [the service][6b8262a].
@@ -311,10 +308,11 @@ that the table doesn't hold, so remote streams are excluded.
 
 ### [ ] Report the gauges of queues and handlers for commands and deadlines
 
-Pending, due and failing, for each queue and each handler, and
-`ProcessInstanceQueueBindings`, on a slower interval. The node reports a queue
-only while it owns the workload with the queue's key. "Due" uses the Go clock,
-as delivery does. Measure the cost of each query on a large engine before
+The pending, due and failing counts for each queue and each handler are done, as
+the group `QueuedMessages` in the cluster call. "Due" uses the Go clock, as
+delivery does, and one query reads the indexes of the queue table. Still to do:
+`ProcessInstanceQueueBindings`, on a slower interval, with the call that reports
+it chosen in this task. Measure the cost of each query on a large engine before
 relying on it, and bound it, for example with a read-only transaction and a
 statement timeout.
 

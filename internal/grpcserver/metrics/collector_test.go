@@ -16,7 +16,7 @@ import (
 	"github.com/dogmatiq/spruce"
 	"google.golang.org/protobuf/proto"
 
-	. "github.com/dogmatiq/runkit/internal/grpcserver/internal/metrics"
+	. "github.com/dogmatiq/runkit/internal/grpcserver/metrics"
 )
 
 func TestCollector(t *testing.T) {

@@ -1,7 +1,6 @@
 package grpcserver
 
 import (
-	"database/sql"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -12,7 +11,7 @@ import (
 	"github.com/dogmatiq/protobuf/metricsgrpc"
 	"github.com/dogmatiq/protobuf/uuidpb"
 	"github.com/dogmatiq/runkit/internal/failure"
-	"github.com/dogmatiq/runkit/internal/grpcserver/internal/metrics"
+	"github.com/dogmatiq/runkit/internal/grpcserver/metrics"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -34,8 +33,9 @@ import (
 type MetricsService struct {
 	metricsgrpc.UnimplementedMetricsAPIServer
 
-	// DB is the database to measure.
-	DB *sql.DB
+	// ClusterGroups is the list of groups that report the metrics of
+	// [metrics.ClusterManifest].
+	ClusterGroups []metrics.Group
 
 	// NodeID is the ID of the engine's node.
 	NodeID uuid.UUID
@@ -99,7 +99,7 @@ func (s *MetricsService) WatchNodeMetrics(
 func (s *MetricsService) collectors() (clusterCollector, nodeCollector *metrics.Collector) {
 	s.collectorsOnce.Do(func() {
 		s.clusterCollector = &metrics.Collector{
-			Groups:              metrics.ClusterGroups(s.DB),
+			Groups:              s.ClusterGroups,
 			MinInterval:         s.MinInterval,
 			MaxDutyCycle:        s.MaxDutyCycle,
 			EngineFailurePolicy: s.EngineFailurePolicy,

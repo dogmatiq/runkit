@@ -9,7 +9,7 @@ import (
 	"github.com/dogmatiq/runkit/internal/x/xtesting"
 	"google.golang.org/protobuf/proto"
 
-	. "github.com/dogmatiq/runkit/internal/grpcserver/internal/metrics"
+	. "github.com/dogmatiq/runkit/internal/grpcserver/metrics"
 )
 
 func TestManifest(t *testing.T) {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/binary"
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/dogmatiq/protobuf/metricsgrpc"
 	"github.com/dogmatiq/runkit/internal/failure"
 	. "github.com/dogmatiq/runkit/internal/grpcserver"
+	"github.com/dogmatiq/runkit/internal/grpcserver/metrics"
 	"github.com/dogmatiq/runkit/internal/x/xtesting"
 	"github.com/dogmatiq/spruce"
 	"google.golang.org/grpc/codes"
@@ -45,7 +47,7 @@ func TestMetricsService(t *testing.T) {
 		server := &Server{
 			ListenAddress: ":0",
 			MetricsAPI: &MetricsService{
-				DB:                  db,
+				ClusterGroups:       metrics.ClusterGroups(db, nil),
 				NodeID:              nodeID,
 				ClusterID:           clusterID,
 				Application:         application,
@@ -103,11 +105,9 @@ func TestMetricsService(t *testing.T) {
 				t.Fatalf("unexpected application: got %v, want %v", preamble.GetApplication(), application)
 			}
 
-			want := []string{
-				"dogma.metrics.v1alpha1.EventStreamLength",
-				"dogma.metrics.v1alpha1.AggregateInstanceEventStreamBindings",
-			}
-			if got := preamble.GetSupportedMetrics(); !slices.Equal(got, want) {
+			want := clusterMetricNames()
+			got := slices.Sorted(slices.Values(preamble.GetSupportedMetrics()))
+			if !slices.Equal(got, want) {
 				t.Fatalf("unexpected supported metrics: got %v, want %v", got, want)
 			}
 		})
@@ -309,6 +309,94 @@ func TestMetricsService_measuresAgainAfterTheLastCallEnds(t *testing.T) {
 	)
 }
 
+func TestMetricsService_queuedCommands(t *testing.T) {
+	xtesting.RunEngines(
+		t,
+		func(t testing.TB, cluster *xtesting.Cluster, db *sql.DB) {
+			client, ctx := newMetricsClient(t, cluster)
+			responses := watchClusterMetrics(t, ctx, client)
+
+			preamble := responses.receive().GetPreamble()
+			names := preamble.GetSupportedMetrics()
+			handlerKey := preamble.GetApplication().GetHandlers()[0].GetIdentity().GetKey().AsStd()
+
+			// The handler fails every command, so the command stays in its queue
+			// and is counted as failing.
+			xtesting.ExecuteCommand(t, cluster, stubs.CommandA1)
+
+			want := map[string]uint64{
+				"dogma.metrics.v1alpha1.HandlerCommandsPending": 1,
+				"dogma.metrics.v1alpha1.HandlerCommandsFailing": 1,
+			}
+			got := map[string]uint64{}
+
+			for {
+				match := true
+				for name, count := range want {
+					match = match && got[name] == count
+				}
+
+				if match {
+					return
+				}
+
+				sample := responses.receive().GetSample()
+				if sample == nil {
+					continue
+				}
+
+				name := names[sample.GetMetricIndex()]
+				if _, ok := want[name]; !ok || !bytes.Equal(sample.GetSubject(), handlerKey[:]) {
+					continue
+				}
+
+				var count uint64
+
+				switch name {
+				case "dogma.metrics.v1alpha1.HandlerCommandsPending":
+					value := &metricsgrpc.HandlerCommandsPending{}
+					if err := proto.Unmarshal(sample.GetValue(), value); err != nil {
+						t.Fatal(err)
+					}
+					count = value.GetCurrentCount()
+
+				case "dogma.metrics.v1alpha1.HandlerCommandsFailing":
+					value := &metricsgrpc.HandlerCommandsFailing{}
+					if err := proto.Unmarshal(sample.GetValue(), value); err != nil {
+						t.Fatal(err)
+					}
+					count = value.GetCurrentCount()
+				}
+
+				got[name] = count
+			}
+		},
+		failingHandlerApp(),
+	)
+}
+
+// failingHandlerApp returns a handler route for an integration that fails every
+// command that it handles.
+func failingHandlerApp() dogma.HandlerRoute {
+	return dogma.ViaIntegration(
+		&stubs.IntegrationMessageHandlerStub{
+			ConfigureFunc: func(c dogma.IntegrationConfigurer) {
+				c.Identity("<failing>", "7d3a1c52-4b8e-4f60-9a2d-6e1b0c8f5a74")
+				c.Routes(
+					dogma.HandlesCommand[*stubs.CommandStub[stubs.TypeA]](),
+				)
+			},
+			HandleCommandFunc: func(
+				context.Context,
+				dogma.IntegrationCommandScope,
+				dogma.Command,
+			) error {
+				return errors.New("<failure>")
+			},
+		},
+	)
+}
+
 func TestMetricsService_aggregateInstanceEventStreamBindings(t *testing.T) {
 	xtesting.RunEngines(
 		t,
@@ -337,6 +425,29 @@ func TestMetricsService_aggregateInstanceEventStreamBindings(t *testing.T) {
 		},
 		aggregateApp(),
 	)
+}
+
+// clusterMetricNames returns the full names of the messages of the metrics that
+// WatchClusterMetrics reports, sorted.
+func clusterMetricNames() []string {
+	const prefix = "dogma.metrics.v1alpha1."
+
+	return []string{
+		prefix + "AggregateInstanceEventStreamBindings",
+		prefix + "EventStreamLength",
+		prefix + "HandlerCommandsDue",
+		prefix + "HandlerCommandsFailing",
+		prefix + "HandlerCommandsPending",
+		prefix + "HandlerDeadlinesDue",
+		prefix + "HandlerDeadlinesFailing",
+		prefix + "HandlerDeadlinesPending",
+		prefix + "QueueCommandsDue",
+		prefix + "QueueCommandsFailing",
+		prefix + "QueueCommandsPending",
+		prefix + "QueueDeadlinesDue",
+		prefix + "QueueDeadlinesFailing",
+		prefix + "QueueDeadlinesPending",
+	}
 }
 
 // aggregateApp returns a handler route for an aggregate that records an event
@@ -443,83 +554,113 @@ func (r *metricsReceiver) receive() *metricsgrpc.WatchMetricsResponse {
 	return res
 }
 
-// receiveSample receives the next response, which must be a sample, and records
-// its value. It returns the sample's revision.
+// receiveSample receives responses until one is a sample of a metric that the
+// receiver tracks, which are the event stream lengths and the aggregate
+// bindings, and records its value. It returns the sample's revision.
 //
 // It fails the test if the sample's subject differs from the subject that its
 // value implies, if its value is lower than an earlier sample's value for the
-// same subject, or if its revision is not greater than an earlier sample's
-// revision for the same subject.
+// same subject, or if the revision of any sample or Tombstone that it receives
+// is not greater than the revision of the earlier one for the same metric and
+// subject.
 func (r *metricsReceiver) receiveSample() []byte {
 	r.T.Helper()
 
-	sample := r.receive().GetSample()
-	if sample == nil {
-		r.T.Fatal("expected a sample")
+	for {
+		res := r.receive()
+
+		if tombstone := res.GetTombstone(); tombstone != nil {
+			r.expectNewerRevision(
+				tombstone.GetMetricIndex(),
+				tombstone.GetSubject(),
+				tombstone.GetRevision(),
+			)
+
+			continue
+		}
+
+		sample := res.GetSample()
+		if sample == nil {
+			r.T.Fatal("expected a sample or a tombstone")
+		}
+
+		r.expectNewerRevision(
+			sample.GetMetricIndex(),
+			sample.GetSubject(),
+			sample.GetRevision(),
+		)
+
+		switch sample.GetMetricIndex() {
+		case 0:
+			length := &metricsgrpc.EventStreamLength{}
+			if err := proto.Unmarshal(sample.GetValue(), length); err != nil {
+				r.T.Fatal(err)
+			}
+
+			id := length.GetEventStreamId().AsStd()
+
+			if !bytes.Equal(sample.GetSubject(), id[:]) {
+				r.T.Fatalf("the subject %x is not the stream's ID %s", sample.GetSubject(), id)
+			}
+
+			if length.GetWatermark() < r.Lengths[id] {
+				r.T.Fatalf("the length of stream %s fell from %d to %d", id, r.Lengths[id], length.GetWatermark())
+			}
+
+			r.Lengths[id] = length.GetWatermark()
+
+		case 1:
+			bindings := &metricsgrpc.AggregateInstanceEventStreamBindings{}
+			if err := proto.Unmarshal(sample.GetValue(), bindings); err != nil {
+				r.T.Fatal(err)
+			}
+
+			key := bindingKey{
+				bindings.GetHandlerKey().AsStd(),
+				bindings.GetEventStreamId().AsStd(),
+			}
+
+			subject := slices.Concat(key.HandlerKey[:], key.StreamID[:])
+
+			if !bytes.Equal(sample.GetSubject(), subject) {
+				r.T.Fatalf("the subject %x is not the handler's key and the stream's ID %x", sample.GetSubject(), subject)
+			}
+
+			if bindings.GetCurrentCount() < r.Bindings[key] {
+				r.T.Fatalf("the instances bound fell from %d to %d", r.Bindings[key], bindings.GetCurrentCount())
+			}
+
+			r.Bindings[key] = bindings.GetCurrentCount()
+
+		default:
+			continue
+		}
+
+		return sample.GetRevision()
 	}
+}
 
-	switch sample.GetMetricIndex() {
-	case 0:
-		length := &metricsgrpc.EventStreamLength{}
-		if err := proto.Unmarshal(sample.GetValue(), length); err != nil {
-			r.T.Fatal(err)
-		}
+// expectNewerRevision fails the test unless the revision is greater than that of
+// the earlier sample or Tombstone for the same metric and subject, and records
+// it.
+func (r *metricsReceiver) expectNewerRevision(
+	metricIndex uint32,
+	subject []byte,
+	revision []byte,
+) {
+	r.T.Helper()
 
-		id := length.GetEventStreamId().AsStd()
+	key := string(binary.BigEndian.AppendUint32(nil, metricIndex)) + string(subject)
 
-		if !bytes.Equal(sample.GetSubject(), id[:]) {
-			r.T.Fatalf("the subject %x is not the stream's ID %s", sample.GetSubject(), id)
-		}
-
-		if length.GetWatermark() < r.Lengths[id] {
-			r.T.Fatalf("the length of stream %s fell from %d to %d", id, r.Lengths[id], length.GetWatermark())
-		}
-
-		r.Lengths[id] = length.GetWatermark()
-
-	case 1:
-		bindings := &metricsgrpc.AggregateInstanceEventStreamBindings{}
-		if err := proto.Unmarshal(sample.GetValue(), bindings); err != nil {
-			r.T.Fatal(err)
-		}
-
-		key := bindingKey{
-			bindings.GetHandlerKey().AsStd(),
-			bindings.GetEventStreamId().AsStd(),
-		}
-
-		subject := slices.Concat(key.HandlerKey[:], key.StreamID[:])
-
-		if !bytes.Equal(sample.GetSubject(), subject) {
-			r.T.Fatalf("the subject %x is not the handler's key and the stream's ID %x", sample.GetSubject(), subject)
-		}
-
-		if bindings.GetCurrentCount() < r.Bindings[key] {
-			r.T.Fatalf("the instances bound fell from %d to %d", r.Bindings[key], bindings.GetCurrentCount())
-		}
-
-		r.Bindings[key] = bindings.GetCurrentCount()
-
-	default:
-		r.T.Fatalf("unexpected metric index: %d", sample.GetMetricIndex())
-	}
-
-	// A call sends a sample only when the value differs from the last one that it
-	// sent, and the revision of a new sample is greater.
-	key := string(binary.BigEndian.AppendUint32(nil, sample.GetMetricIndex())) +
-		string(sample.GetSubject())
-
-	if bytes.Compare(sample.GetRevision(), r.Revisions[key]) <= 0 {
+	if bytes.Compare(revision, r.Revisions[key]) <= 0 {
 		r.T.Fatalf(
 			"the revision %x is not greater than %x",
-			sample.GetRevision(),
+			revision,
 			r.Revisions[key],
 		)
 	}
 
-	r.Revisions[key] = sample.GetRevision()
-
-	return sample.GetRevision()
+	r.Revisions[key] = revision
 }
 
 // expectTotalLength receives samples until the latest length of each stream
