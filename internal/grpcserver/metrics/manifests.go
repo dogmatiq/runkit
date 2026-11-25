@@ -18,6 +18,7 @@ var ClusterManifest = newManifest(
 	nameOf[metricsgrpc.HandlerDeadlinesPending](),
 	nameOf[metricsgrpc.HandlerDeadlinesDue](),
 	nameOf[metricsgrpc.HandlerDeadlinesFailing](),
+	nameOf[metricsgrpc.ProcessInstanceQueueBindings](),
 )
 
 // NodeManifest is the manifest of the WatchNodeMetrics call.

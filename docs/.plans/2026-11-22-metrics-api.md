@@ -306,15 +306,17 @@ handler's key followed by the stream's ID. The `event_streams` table holds only
 the application's own streams, because a checkpoint can name a remote stream
 that the table doesn't hold, so remote streams are excluded.
 
-### [ ] Report the gauges of queues and handlers for commands and deadlines
+### [x] Report the gauges of queues and handlers for commands and deadlines
 
-The pending, due and failing counts for each queue and each handler are done, as
-the group `QueuedMessages` in the cluster call. "Due" uses the Go clock, as
-delivery does, and one query reads the indexes of the queue table. Still to do:
-`ProcessInstanceQueueBindings`, on a slower interval, with the call that reports
-it chosen in this task. Measure the cost of each query on a large engine before
-relying on it, and bound it, for example with a read-only transaction and a
-statement timeout.
+The pending, due and failing counts for each queue and each handler are the
+group `QueuedMessages`, and the count of in-progress process instances for each
+handler and queue is the group `ProcessInstanceQueueBindings`. Both are in the
+cluster call. "Due" uses the Go clock, as delivery does. One statement reads the
+indexes of the queue table, and another reads the index of the in-progress
+process instances. Every group runs under the duty cycle, which bounds how much
+time it spends measuring, so the bindings need no interval of their own.
+Measuring the cost of the queries on a large engine is part of the verification
+task.
 
 ### [ ] Add counters, the running totals and the in-flight instance counts
 

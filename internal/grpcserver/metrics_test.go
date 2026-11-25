@@ -441,6 +441,7 @@ func clusterMetricNames() []string {
 		prefix + "HandlerDeadlinesDue",
 		prefix + "HandlerDeadlinesFailing",
 		prefix + "HandlerDeadlinesPending",
+		prefix + "ProcessInstanceQueueBindings",
 		prefix + "QueueCommandsDue",
 		prefix + "QueueCommandsFailing",
 		prefix + "QueueCommandsPending",

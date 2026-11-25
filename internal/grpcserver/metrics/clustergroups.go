@@ -22,6 +22,7 @@ func ClusterGroups(
 		EventStreamLengths(q),
 		AggregateInstanceEventStreamBindings(q),
 		QueuedMessages(q, commandHandlerKeys),
+		ProcessInstanceQueueBindings(q),
 	}
 
 	for index, name := range ClusterManifest.names {
