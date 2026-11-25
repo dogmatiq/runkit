@@ -2,18 +2,20 @@
 
 ## Where the work stands
 
-Planned, and the plan was approved in planning. The protobuf bump, the cluster ID,
-the move of the event-stream service and the schema changes for the bindings are
-done, the first three as commits on the branch `bump-protobuf-v0.9.0`, which was
-made from `main` at `f585398`. The next task is to serve `WatchMetrics`.
+The protobuf bump, the cluster ID, the move of the event-stream service, the
+schema changes for the bindings, the service with its two calls, and the two
+metrics that the cluster call reports are done. The branch is `metrics-api`. The
+protobuf release is v0.12.0, which has the two calls `WatchNodeMetrics` and
+`WatchClusterMetrics`. The next task reports the gauges of queues and handlers.
 
 ## Context
 
 [#154](https://github.com/dogmatiq/runkit/issues/154) serves
-`MetricsAPI.WatchMetrics`, which dogmatiq/protobuf v0.9.0 defines in its
-`metricsgrpc` package, from every RunKit node. A client such as Stories can then
-read the metrics that a node supports without consuming event payloads. It is
-part of [#140](https://github.com/dogmatiq/runkit/issues/140).
+`MetricsAPI.WatchNodeMetrics` and `MetricsAPI.WatchClusterMetrics`, which
+dogmatiq/protobuf v0.12.0 defines in its `metricsgrpc` package, from every
+RunKit node. A client such as Stories can then read the metrics that a node
+supports without consuming event payloads. It is part of
+[#140](https://github.com/dogmatiq/runkit/issues/140).
 
 This issue chooses the set of metrics that RunKit supports.
 [#156](https://github.com/dogmatiq/runkit/issues/156), the ProjectionAPI, needs
@@ -26,8 +28,7 @@ plan.
 
 What the code shows today:
 
-- [go.mod](../../go.mod) pins dogmatiq/protobuf v0.8.0, which has neither
-  `metricsgrpc` nor `configpb`.
+- [go.mod](../../go.mod) pins dogmatiq/protobuf v0.12.0.
 - The engine serves one gRPC service, `EventStreamConsumerAPI`, through
   [internal/grpcserver/server.go](../../internal/grpcserver/server.go). A
   service is a plain struct with exported fields, such as `source.Server`, and
@@ -35,10 +36,10 @@ What the code shows today:
   [engine.go](../../engine.go) only if `WithListenAddress` was given, so
   without it no metrics are served. Authentication is whatever
   `grpc.ServerOption` values the application passes.
-- RunKit has no cluster ID. `Engine.nodeID` is random for each process start,
-  and the only database-wide identity is the application's key and name in
-  `runkit.identity`. Neither RunKit nor enginekit v0.32.0 converts an
-  application's configuration to `configpb.Application`.
+- The cluster ID is in the `runkit.cluster` table, and `Engine.nodeID` is random
+  for each process start. `xconfig.FromApplication` converts an application's
+  configuration to `configpb.Application`, because neither RunKit nor enginekit
+  v0.32.0 did.
 - RunKit has no counters, and it holds no aggregate or process instance in
   memory between deliveries.
 - RunKit never calls `ProjectionMessageHandler.Reset`.
@@ -118,70 +119,81 @@ What the code shows today:
   database that is bound to a different application key. `runkit.identity`
   exists only in the unreleased v2.0.0 schema, so the change goes into the
   v2.0.0 migration and needs no new schema version. #153 uses the same ID.
-- **One measurer for each node, not for each client.** Each `WatchMetrics` call
-  holds only a map of the latest sample that it sent for each metric and
-  subject, and sends the differences. A sample replaces the earlier one of the
-  same metric and subject, so nothing is lost, and a slow client never builds an
-  unbounded queue.
+- **One collector for each call, not for each client.** The cluster call and the
+  node call each have a `Collector`, which measures the engine only while at
+  least one client is watching, and publishes the latest samples to every
+  watching call. Each call holds only the sample set that it last sent, and
+  sends the changes since. A sample replaces the earlier one of the same metric
+  and subject, so nothing is lost, and a slow client never builds an unbounded
+  queue.
 - **Revisions** are the time of the measurement, as a fixed-width big-endian
-  integer that the node forces to increase. All samples of one measurement share
-  one revision.
-- **A failed measurement** ends the calls with `UNAVAILABLE` and a fixed message
-  that has no database error text. The measurer retries under `supervisor.Run`.
-- **Measurements are pulled, with signals to wake the sampler.** One sampler for
-  each node reads the engine's state and keeps the latest snapshot, and each
-  `WatchMetrics` call sends the differences from that snapshot. The sampler
-  asks the engine's other packages for as little as possible. It prefers the
-  signals that the engine already has, such as "messages_enqueued" and the
-  signals for events appended to a stream, and database state that is very
-  cheap to poll. Anything added to another package only for the metrics is
-  called out to the user when it comes up in review, and the user decides how it
-  is marked. For each metric,
-  the task that adds it says whether a client would gain from seeing a change
-  at once, and if the cost is small, uses a signal to send it at once, not
-  only on the timer.
-- **`grpcserver.Server` registers the service only if its field is set.** The
-  existing test leaves unset fields nil.
+  integer that the node forces to increase. All samples that one measurement of
+  one group changes share one revision.
+- **A failing group is retried, and it ends the calls only after the engine logs
+  an ERROR.** A group whose measurement fails keeps its last sample set in the
+  published result, and its loop retries with the delays of a `failure.Streak`,
+  as the engine's other work does. When the streak logs its ERROR, the collector
+  also publishes the error, and every call ends with `UNAVAILABLE` and a fixed
+  message that has no database error text. A later successful measurement of
+  that group clears the error. Ending the calls at once on the first failure
+  would make every client reconnect together.
+- **Groups are measured on their own timers, only while someone watches.** A
+  `Group` is a set of metrics that one check reports together, and each group
+  has its own loop under `dutycycle.Run`, which limits the fraction of the time
+  that the loop spends measuring. The collector uses no signals to wake the
+  loops. It measures on the timer, and a client sees a change within the
+  interval. A group that has a cheap signal for a metric can add one in the task
+  that adds the metric. Anything added to another package only for the metrics
+  is called out to the user when it comes up in review, and the user decides how
+  it is marked.
+- **A group is named for the part of the engine that its metrics describe**,
+  with no `Group` suffix. A group with one metric may take the metric's plural.
+  Each metric of a manifest belongs to exactly one group, and `ClusterGroups`
+  panics if one has none.
+- **The preamble gives the node ID, the cluster ID, the application's
+  configuration and the metrics.** The application's version is the version of
+  the module that provides the application's Go type, as the running binary's
+  build info records it. `xbuildinfo.VersionOfPackage` finds it, and EngineAPI
+  can use the same function for the engine's own version.
+- **`grpcserver.Server` registers the service whether or not its field is set**,
+  as it does for the event-stream service. The engine always sets both.
 
 - **The engine's gRPC services live in `grpcserver`.** Each service's
   implementation is one exported type, in one file of
   [internal/grpcserver](../../internal/grpcserver), which the engine constructs
-  and gives to `Server`. It stays a thin layer over the
-  engine's other packages. A package under `internal/grpcserver/internal/` holds
-  only what several services share, such as the conversion of the application's
-  configuration to `configpb.Application`. This replaces the earlier plan for a
-  package `internal/metrics` that serves the API. The event-stream service
-  moves there too, from `source.Server`, in its own task. The conversion of the
-  application's configuration to `configpb.Application` is an exported function
-  of `grpcserver`, with no tests of its own, and is written as part of the
-  metrics service, because the preamble is its first user. The engine converts
-  once, and passes the result to each service that needs it.
+  and gives to `Server`. It stays a thin layer over the engine's other packages.
+  A package under `internal/grpcserver/internal/` holds only what the metrics
+  service needs: the groups, measurements, sample sets and the collector, in
+  `internal/grpcserver/internal/metrics`. The event-stream service moved into
+  `grpcserver` from `source.Server`, in its own task. The conversion of the
+  application's configuration to `configpb.Application` is
+  `xconfig.FromApplication`, which returns the engine's configuration and the
+  `configpb.Application` form together. The engine converts once, and passes the
+  result to each service that needs it.
+
 ## Words
 
 The protocol's own terms are used exactly: metric, sample, subject, reach,
-revision, preamble. The new names below are to be chosen by seeing them in the
-doc sentence that each would produce. They wait for the service task, because
-where each type lives depends on what the engine's other packages report: a
-small package outside `grpcserver`, which they can import, holds the types that
-describe a reading.
+revision, preamble. The names below are the ones in the code.
 
-- The type that holds the node's latest sample of every metric and subject, and
-  wakes the calls that watch them. Recommended `Readings`: "Readings holds the
-  latest sample of every metric that the node measures, and wakes the calls that
-  watch them." Alternatives: `Ledger`, `Board`.
-- The unit that measures one group of related metrics. Recommended `Measurer`:
-  "A Measurer measures one or more of the metrics that the engine supports."
-  Alternatives: `Gauge`, which doesn't fit the running totals; `Probe`: "A
-  Probe measures one or more of the metrics that the engine supports."
-- The package that serves the API, with `Server` implementing
-  `metricsgrpc.MetricsAPIServer`. Chosen for now: `internal/metrics`: "Package
-  metrics serves the engine's metrics to clients." The alternatives were
-  `internal/metricsapi` and `internal/observation`.
+- A `Group` is a set of metrics that are reported together. Its check measures
+  part of the engine and reports each sample to a `Measurement`.
+- A `Measurement` collects the samples that one run of a group's check reports.
+  Only a group makes one.
+- A `SampleSet` holds the latest samples of one or more groups, one for each
+  metric and subject. `AfterMeasuring` returns the sample set that follows a
+  measurement, `ChangesSince` gives the messages that bring a reader up to date,
+  and `Merge` combines the sample sets of several groups.
+- A `Collector` measures a list of groups repeatedly while at least one caller
+  is watching, and publishes a `Result`: the merged sample set and the error of
+  any failing group.
 - The type that holds a running total. Recommended `Total`: "A Total counts the
   occurrences of one event since the node started counting, and only ever
   increases." Alternatives: `Counter`: "A Counter counts the occurrences of one
-  event since the node started."; `Tally`. A total of each kind is a field named
-  for what it counts, such as `Handled` and `Removed`.
+  event since the node started."; `Tally`: "A Tally counts the occurrences of
+  one event since the node started." A total of each kind is a field named for
+  what it counts, such as `Handled` and `Removed`. The counters task chooses the
+  name.
 
 ## Tasks
 
@@ -262,31 +274,40 @@ are already bound, and one builds the index concurrently. The changelog entry
 for the schema change says that the upgrade takes longer the more instances
 there are.
 
-### [ ] Serve `WatchMetrics` with the sample loop
+### [x] Serve the two calls with the collector ([6b8262a], [52c5806])
 
-This task also writes the conversion of the application's configuration to
-`configpb.Application`, as an exported function of `grpcserver`, so that the
-engine converts once and passes the result to each service that needs it. Neither RunKit
-nor enginekit v0.32.0 has one, and the `configpb` package that enginekit has is
-an older, thinner schema that nothing in enginekit uses. It covers the
-application's identity and Go type, its handlers with their types, message
-usage and concurrency preference, and its message kinds. It leaves the version
-empty, and leaves support for compaction and reset absent, because RunKit can't
-tell a real `Compact` or `Reset` from a no-op. The preamble tests cover it, so it
-has no tests of its own. #153 uses it later.
+The protocol has two calls, so the service is `MetricsService`, in
+[internal/grpcserver/metrics.go](../../internal/grpcserver/metrics.go), with a
+collector for each call. The cluster call reports the metrics of
+`ClusterManifest`, and the node call reports none until a node metric exists.
+The engine builds the service with `MinInterval` 1 s and `MaxDutyCycle` 0.1, and
+registers it.
 
-Add `metrics.Server`, `Readings`, the preamble, the initial samples followed by
-differences, revisions, `UNAVAILABLE`, and cleanup of each call when it is
-canceled, the client disconnects or the engine shuts down. Wire it into
-[internal/grpcserver/server.go](../../internal/grpcserver/server.go) and
-[engine.go](../../engine.go) with an empty supported set.
+The pipeline is `Group`, `Measurement`, `SampleSet`, then `Collector`, in
+[internal/grpcserver/internal/metrics](../../internal/grpcserver/internal/metrics).
+The commits are [SampleSet][69b66ab], [Group][6b5d2a7],
+[dutycycle.Run][a2908f9], [Merge][d85d5e5], [Collector][c246401], [its
+rename][dfad5e3] and [the service][6b8262a].
 
-Tests, with a fake measurer: the order of the responses, replacement, zeros, a
-slow client, cancellation and reconnecting.
+The preamble gives the node ID and the metrics, and [the cluster ID and the
+application's configuration][52c5806]. The conversion to `configpb.Application`
+is `xconfig.FromApplication`, with tests, and `xbuildinfo.VersionOfPackage`
+gives the version. The conversion leaves support for compaction and reset
+absent, because RunKit can't tell a real `Compact` or `Reset` from a no-op.
 
-### [ ] Report `EventStreamLength` and `AggregateInstanceEventStreamBindings`
+Tests: the groups, sample sets and collector have their own tests. The service
+has tests with a server that is given a database, and with real engines, for the
+preamble, the metrics, new calls, a restart after the last call ends, and
+`UNAVAILABLE`.
 
-Both are `REACH_CLUSTER`. Exclude remote streams.
+### [x] Report `EventStreamLength` and `AggregateInstanceEventStreamBindings` ([85bc862], [0db592b])
+
+Both are `REACH_CLUSTER`, and are groups named `EventStreamLengths` and
+`AggregateInstanceEventStreamBindings`, listed by `ClusterGroups`. The subject
+of a length is the stream's ID, and the subject of a binding count is the
+handler's key followed by the stream's ID. The `event_streams` table holds only
+the application's own streams, because a checkpoint can name a remote stream
+that the table doesn't hold, so remote streams are excluded.
 
 ### [ ] Report the gauges of queues and handlers for commands and deadlines
 
@@ -377,3 +398,16 @@ tests for the xtesting helpers themselves.
 - The engine API ([#153](https://github.com/dogmatiq/runkit/issues/153)) and the
   projection API ([#156](https://github.com/dogmatiq/runkit/issues/156)), apart
   from the groundwork that they share.
+
+<!-- references -->
+
+[0db592b]: https://github.com/dogmatiq/runkit/commit/0db592b
+[52c5806]: https://github.com/dogmatiq/runkit/commit/52c5806
+[69b66ab]: https://github.com/dogmatiq/runkit/commit/69b66ab
+[6b5d2a7]: https://github.com/dogmatiq/runkit/commit/6b5d2a7
+[6b8262a]: https://github.com/dogmatiq/runkit/commit/6b8262a
+[85bc862]: https://github.com/dogmatiq/runkit/commit/85bc862
+[a2908f9]: https://github.com/dogmatiq/runkit/commit/a2908f9
+[c246401]: https://github.com/dogmatiq/runkit/commit/c246401
+[d85d5e5]: https://github.com/dogmatiq/runkit/commit/d85d5e5
+[dfad5e3]: https://github.com/dogmatiq/runkit/commit/dfad5e3
