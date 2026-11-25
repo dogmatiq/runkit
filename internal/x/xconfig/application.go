@@ -1,40 +1,65 @@
-// Package xconfigpb converts the engine's application configuration into the
-// types of [configpb], which is the form that gRPC clients receive.
-package xconfigpb
+// Package xconfig converts a Dogma application into the engine's configuration
+// of it, and into the protobuf form of that configuration, which gRPC clients
+// receive.
+package xconfig
 
 import (
+	"reflect"
 	"runtime/debug"
 
 	"github.com/dogmatiq/dogma"
 	"github.com/dogmatiq/enginekit/config"
+	"github.com/dogmatiq/enginekit/config/runtimeconfig"
 	"github.com/dogmatiq/enginekit/message"
 	"github.com/dogmatiq/protobuf/configpb"
+	"github.com/dogmatiq/runkit/internal/x/xbuildinfo"
 )
 
-// VersionOf returns the version of the application that built the binary
-// described by info. It is empty if the build recorded none.
+// FromApplication returns the configuration of app, and the same configuration
+// as a [configpb.Application].
 //
-// When a binary is built in a version control repository, Go records a version
-// for it: the latest tag, or a pseudo-version that names the commit, with a
-// "+dirty" suffix if the working tree has uncommitted changes. Builds that
-// can't record one, such as "go run", leave "(devel)".
-func VersionOf(info *debug.BuildInfo) string {
-	if info.Main.Version == "(devel)" {
+// It returns an error if the configuration is not valid for executing the
+// application, in which case it returns neither configuration.
+//
+// The [configpb.Application] gives the application's version as the version of
+// the module that provides the application's Go type, according to the build
+// info of the running binary. It leaves out what the configuration does not hold: whether a
+// projection handler supports compaction or reset.
+func FromApplication(
+	app dogma.Application,
+) (*config.Application, *configpb.Application, error) {
+	cfg := runtimeconfig.FromApplication(app)
+
+	if err := config.Validate(cfg, config.ForExecution()); err != nil {
+		return nil, nil, err
+	}
+
+	version := versionOf(app)
+
+	return cfg, toPB(cfg, version), nil
+}
+
+// versionOf returns the version of the module that provides the Go type of
+// app, or an empty string if the build of the running binary recorded none.
+func versionOf(app dogma.Application) string {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
 		return ""
 	}
 
-	return info.Main.Version
+	t := reflect.TypeOf(app)
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+
+	pkgPath := t.PkgPath()
+
+	return xbuildinfo.VersionOfPackage(info, pkgPath)
 }
 
-// FromApplication returns the [configpb.Application] that describes app, which
-// has the given version, to a client.
-//
-// The description leaves out what the configuration does not hold: whether a
-// projection handler supports compaction or reset.
-func FromApplication(
-	app *config.Application,
-	version string,
-) *configpb.Application {
+// toPB returns the [configpb.Application] form of app, which has the given
+// version.
+func toPB(app *config.Application, version string) *configpb.Application {
 	messages := map[string]configpb.MessageKind{}
 
 	for route := range app.RouteSet().Routes() {
@@ -61,7 +86,7 @@ func FromApplication(
 	return b.Build()
 }
 
-// fromHandler returns the [configpb.Handler] that describes h to a client.
+// fromHandler returns the [configpb.Handler] form of h.
 func fromHandler(h config.Handler) *configpb.Handler {
 	usages := map[string]*configpb.MessageUsage{}
 

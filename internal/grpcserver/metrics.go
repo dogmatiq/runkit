@@ -8,6 +8,7 @@ import (
 	"time"
 	"uuid"
 
+	"github.com/dogmatiq/protobuf/configpb"
 	"github.com/dogmatiq/protobuf/metricsgrpc"
 	"github.com/dogmatiq/protobuf/uuidpb"
 	"github.com/dogmatiq/runkit/internal/failure"
@@ -22,9 +23,7 @@ import (
 //
 // The service has one [metrics.Collector] for each of its two calls. A
 // collector measures the engine while at least one call is in progress, and the
-// service sends the changes to every call that the collector serves. A call
-// ends with the UNAVAILABLE status code if the engine can't measure its
-// metrics.
+// service sends the changes to every call that the collector serves.
 //
 // WatchClusterMetrics reports these metrics:
 //
@@ -32,9 +31,6 @@ import (
 //   - [metricsgrpc.AggregateInstanceEventStreamBindings]
 //
 // WatchNodeMetrics reports no metrics.
-//
-// The first response of each call is a preamble, which holds only the ID of the
-// node and the list of metrics.
 type MetricsService struct {
 	metricsgrpc.UnimplementedMetricsAPIServer
 
@@ -43,6 +39,12 @@ type MetricsService struct {
 
 	// NodeID is the ID of the engine's node.
 	NodeID uuid.UUID
+
+	// ClusterID is the ID of the engine's cluster.
+	ClusterID uuid.UUID
+
+	// Application is the configuration of the engine's application.
+	Application *configpb.Application
 
 	// MinInterval is the shortest time between the starts of two measurements
 	// of one group of metrics. It must be positive.
@@ -161,8 +163,7 @@ func (s *MetricsService) watch(
 	}
 }
 
-// preamble returns the first response of every call, which lists the metrics of
-// the given manifest.
+// preamble returns the first response of every call, for the given manifest.
 func (s *MetricsService) preamble(
 	manifest metrics.Manifest,
 ) *metricsgrpc.WatchMetricsResponse {
@@ -170,6 +171,8 @@ func (s *MetricsService) preamble(
 		WithPreamble(
 			metricsgrpc.NewWatchMetricsResponse_PreambleBuilder().
 				WithId(uuidpb.FromStd(s.NodeID)).
+				WithClusterId(uuidpb.FromStd(s.ClusterID)).
+				WithApplication(s.Application).
 				WithSupportedMetrics(manifest.Names()).
 				Build(),
 		).

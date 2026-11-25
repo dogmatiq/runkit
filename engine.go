@@ -14,8 +14,8 @@ import (
 	"github.com/dogmatiq/cosyne"
 	"github.com/dogmatiq/dogma"
 	"github.com/dogmatiq/enginekit/config"
-	"github.com/dogmatiq/enginekit/config/runtimeconfig"
 	"github.com/dogmatiq/enginekit/envelope"
+	"github.com/dogmatiq/protobuf/configpb"
 	"github.com/dogmatiq/runkit/internal/cluster"
 	"github.com/dogmatiq/runkit/internal/commandexecutor"
 	"github.com/dogmatiq/runkit/internal/contexthook"
@@ -26,6 +26,7 @@ import (
 	"github.com/dogmatiq/runkit/internal/messagequeue"
 	"github.com/dogmatiq/runkit/internal/remoteengine"
 	"github.com/dogmatiq/runkit/internal/schema"
+	"github.com/dogmatiq/runkit/internal/x/xconfig"
 	"github.com/dogmatiq/runkit/internal/x/xslog"
 	"github.com/dogmatiq/runkit/internal/x/xsql"
 	"github.com/jackc/pgx/v5/stdlib"
@@ -187,6 +188,9 @@ type Engine struct {
 	// appConfig is the application configuration derived from e.app.
 	appConfig *config.Application
 
+	// appConfigPB is appConfig in the protobuf form that gRPC clients receive.
+	appConfigPB *configpb.Application
+
 	// clusterID is the ID of the cluster that this engine's node belongs to.
 	clusterID uuid.UUID
 
@@ -306,9 +310,10 @@ func (e *Engine) Run(ctx context.Context) error {
 	e.db.SetMaxIdleConns(math.MaxInt)
 	e.db.SetConnMaxIdleTime(connectionMaxIdleTime)
 
-	e.appConfig = runtimeconfig.FromApplication(e.app)
+	var err error
 
-	if err := config.Validate(e.appConfig, config.ForExecution()); err != nil {
+	e.appConfig, e.appConfigPB, err = xconfig.FromApplication(e.app)
+	if err != nil {
 		return fmt.Errorf("invalid application configuration: %w", err)
 	}
 
@@ -402,6 +407,8 @@ func (e *Engine) Run(ctx context.Context) error {
 			MetricsAPI: &grpcserver.MetricsService{
 				DB:                  e.db,
 				NodeID:              e.nodeID,
+				ClusterID:           e.clusterID,
+				Application:         e.appConfigPB,
 				MinInterval:         metricsMinInterval,
 				MaxDutyCycle:        metricsMaxDutyCycle,
 				EngineFailurePolicy: e.engineFailurePolicy,
@@ -502,7 +509,7 @@ func (e *Engine) Run(ctx context.Context) error {
 		}
 	}
 
-	err := e.group.Wait()
+	err = e.group.Wait()
 
 	// A canceled context is how the engine is asked to stop, so it isn't
 	// reported as the reason it stopped.

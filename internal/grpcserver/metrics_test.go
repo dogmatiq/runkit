@@ -12,6 +12,7 @@ import (
 
 	"github.com/dogmatiq/dogma"
 	"github.com/dogmatiq/enginekit/enginetest/stubs"
+	"github.com/dogmatiq/protobuf/configpb"
 	"github.com/dogmatiq/protobuf/metricsgrpc"
 	"github.com/dogmatiq/runkit/internal/failure"
 	. "github.com/dogmatiq/runkit/internal/grpcserver"
@@ -23,6 +24,13 @@ import (
 )
 
 func TestMetricsService(t *testing.T) {
+	var (
+		clusterID   = uuid.New()
+		application = configpb.NewApplicationBuilder().
+				WithGoType("<application>").
+				Build()
+	)
+
 	// newClient starts a server that serves a metrics service of the given
 	// database, and returns a client of it. The service gives the nodeID in the
 	// preamble.
@@ -39,6 +47,8 @@ func TestMetricsService(t *testing.T) {
 			MetricsAPI: &MetricsService{
 				DB:                  db,
 				NodeID:              nodeID,
+				ClusterID:           clusterID,
+				Application:         application,
 				MinInterval:         time.Hour,
 				MaxDutyCycle:        0.1,
 				EngineFailurePolicy: policy,
@@ -64,7 +74,7 @@ func TestMetricsService(t *testing.T) {
 	}
 
 	t.Run("func WatchClusterMetrics()", func(t *testing.T) {
-		t.Run("it sends a preamble that identifies the node and lists the cluster's metrics", func(t *testing.T) {
+		t.Run("it sends a preamble that identifies the node and the cluster, gives the application's configuration and lists the cluster's metrics", func(t *testing.T) {
 			nodeID := uuid.New()
 
 			client, ctx := newClient(
@@ -83,6 +93,14 @@ func TestMetricsService(t *testing.T) {
 
 			if got := preamble.GetId().AsStd(); got != nodeID {
 				t.Fatalf("unexpected ID: got %s, want %s", got, nodeID)
+			}
+
+			if got := preamble.GetClusterId().AsStd(); got != clusterID {
+				t.Fatalf("unexpected cluster ID: got %s, want %s", got, clusterID)
+			}
+
+			if !proto.Equal(preamble.GetApplication(), application) {
+				t.Fatalf("unexpected application: got %v, want %v", preamble.GetApplication(), application)
 			}
 
 			want := []string{
@@ -174,6 +192,46 @@ func TestMetricsService(t *testing.T) {
 			}
 		})
 	})
+}
+
+func TestMetricsService_preamble(t *testing.T) {
+	xtesting.RunEngines(
+		t,
+		func(t testing.TB, cluster *xtesting.Cluster, db *sql.DB) {
+			client, ctx := newMetricsClient(t, cluster)
+			responses := watchClusterMetrics(t, ctx, client)
+
+			preamble := responses.receive().GetPreamble()
+
+			if err := preamble.GetId().Validate(); err != nil {
+				t.Fatal(err)
+			}
+
+			xtesting.ExpectQueryResult(
+				t,
+				"the cluster ID is the one that the database stores",
+				preamble.GetClusterId().AsStd().String(),
+				db,
+				`SELECT id
+				FROM runkit.cluster`,
+			)
+
+			app := preamble.GetApplication()
+
+			if got, want := app.GetIdentity().GetName(), t.Name(); got != want {
+				t.Fatalf("unexpected application name: got %q, want %q", got, want)
+			}
+
+			if got, want := len(app.GetHandlers()), 1; got != want {
+				t.Fatalf("unexpected number of handlers: got %d, want %d", got, want)
+			}
+
+			if got, want := app.GetHandlers()[0].GetIdentity().GetName(), "<handler>"; got != want {
+				t.Fatalf("unexpected handler name: got %q, want %q", got, want)
+			}
+		},
+		consumerAPIApp(),
+	)
 }
 
 func TestMetricsService_eventStreamLength(t *testing.T) {
