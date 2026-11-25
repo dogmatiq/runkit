@@ -89,18 +89,14 @@ func newQueuedCounts() *queuedCounts {
 	}
 }
 
-// Add adds the given counts to those of the queue and, unless handlerKey is the
-// nil UUID, those of the handler.
-func (q *queuedCounts) Add(
-	queueID uuid.UUID,
-	handlerKey uuid.UUID,
-	counts messageCounts,
-) {
-	q.Queues[queueID] = q.Queues[queueID].Plus(counts)
+// AddToQueue adds the counts to those of the queue with the given ID.
+func (q *queuedCounts) AddToQueue(id uuid.UUID, counts messageCounts) {
+	q.Queues[id] = q.Queues[id].Plus(counts)
+}
 
-	if handlerKey != uuid.Nil() {
-		q.Handlers[handlerKey] = q.Handlers[handlerKey].Plus(counts)
-	}
+// AddToHandler adds the counts to those of the handler with the given key.
+func (q *queuedCounts) AddToHandler(key uuid.UUID, counts messageCounts) {
+	q.Handlers[key] = q.Handlers[key].Plus(counts)
 }
 
 // measureQueuedMessages reports the metrics of [QueuedMessages] to m. A
@@ -160,9 +156,14 @@ func measureQueuedMessages(
 
 		// Only a deadline's row has a handler key.
 		if handlerKey == uuid.Nil() {
-			commands.Add(queueID, commandHandlerKeys[typeID], counts)
+			commands.AddToQueue(queueID, counts)
+
+			if key, ok := commandHandlerKeys[typeID]; ok {
+				commands.AddToHandler(key, counts)
+			}
 		} else {
-			deadlines.Add(queueID, handlerKey, counts)
+			deadlines.AddToQueue(queueID, counts)
+			deadlines.AddToHandler(handlerKey, counts)
 		}
 	}
 
