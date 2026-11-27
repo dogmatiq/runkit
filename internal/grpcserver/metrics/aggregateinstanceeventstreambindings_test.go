@@ -2,7 +2,6 @@ package metrics_test
 
 import (
 	"context"
-	"slices"
 	"testing"
 	"uuid"
 
@@ -55,51 +54,29 @@ func TestAggregateInstanceEventStreamBindings(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		want := map[string]proto.Message{
-			string(slices.Concat(handler[:], streamA[:])): metricsgrpc.NewAggregateInstanceEventStreamBindingsBuilder().
-				WithHandlerKey(uuidpb.FromStd(handler)).
-				WithEventStreamId(uuidpb.FromStd(streamA)).
-				WithCurrentCount(3).
-				Build(),
-			string(slices.Concat(handler[:], streamB[:])): metricsgrpc.NewAggregateInstanceEventStreamBindingsBuilder().
-				WithHandlerKey(uuidpb.FromStd(handler)).
-				WithEventStreamId(uuidpb.FromStd(streamB)).
-				WithCurrentCount(1).
-				Build(),
-			string(slices.Concat(other[:], streamA[:])): metricsgrpc.NewAggregateInstanceEventStreamBindingsBuilder().
-				WithHandlerKey(uuidpb.FromStd(other)).
-				WithEventStreamId(uuidpb.FromStd(streamA)).
-				WithCurrentCount(2).
-				Build(),
+		bound := func(h, s uuid.UUID, count uint64) proto.Message {
+			return metricsgrpc.NewAggregateInstanceEventStreamBindingsBuilder().
+				WithSubject(
+					metricsgrpc.NewHandlerEventStreamSubjectBuilder().
+						WithHandlerKey(uuidpb.FromStd(h)).
+						WithEventStreamId(uuidpb.FromStd(s)).
+						Build(),
+				).
+				WithCurrentCount(count).
+				Build()
 		}
 
 		var zero SampleSet
 
 		next, _ := zero.AfterMeasuring(measurement)
-		count := 0
 
-		for message := range next.ChangesSince(zero) {
-			sample := message.GetSample()
-			count++
-
-			var got metricsgrpc.AggregateInstanceEventStreamBindings
-			if err := proto.Unmarshal(sample.GetValue(), &got); err != nil {
-				t.Fatal(err)
-			}
-
-			if !proto.Equal(&got, want[string(sample.GetSubject())]) {
-				t.Fatalf(
-					"subject %x: got %v, want %v",
-					sample.GetSubject(),
-					&got,
-					want[string(sample.GetSubject())],
-				)
-			}
-		}
-
-		if count != len(want) {
-			t.Fatalf("got %d samples, want %d", count, len(want))
-		}
+		expectMetrics(
+			t,
+			next,
+			bound(handler, streamA, 3),
+			bound(handler, streamB, 1),
+			bound(other, streamA, 2),
+		)
 	})
 
 	t.Run("it reports nothing when no instance is bound to a stream", func(t *testing.T) {

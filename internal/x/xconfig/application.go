@@ -6,12 +6,14 @@ package xconfig
 import (
 	"reflect"
 	"runtime/debug"
+	"uuid"
 
 	"github.com/dogmatiq/dogma"
 	"github.com/dogmatiq/enginekit/config"
 	"github.com/dogmatiq/enginekit/config/runtimeconfig"
 	"github.com/dogmatiq/enginekit/message"
 	"github.com/dogmatiq/protobuf/configpb"
+	"github.com/dogmatiq/protobuf/uuidpb"
 	"github.com/dogmatiq/runkit/internal/x/xbuildinfo"
 )
 
@@ -60,14 +62,6 @@ func versionOf(app dogma.Application) string {
 // toPB returns the [configpb.Application] form of app, which has the given
 // version.
 func toPB(app *config.Application, version string) *configpb.Application {
-	messages := map[string]configpb.MessageKind{}
-
-	for route := range app.RouteSet().Routes() {
-		if name, routeType, ok := resolve(route); ok {
-			messages[name] = messageKindOf(routeType)
-		}
-	}
-
 	var handlers []*configpb.Handler
 	for _, h := range app.Handlers() {
 		handlers = append(handlers, fromHandler(h))
@@ -77,7 +71,7 @@ func toPB(app *config.Application, version string) *configpb.Application {
 		WithIdentity(app.Identity()).
 		WithVersion(version).
 		WithHandlers(handlers).
-		WithMessages(messages)
+		WithMessageTypes(messageTypesOf(app))
 
 	if name, ok := app.EntityProperties().TypeName.TryGet(); ok {
 		b.WithGoType(name)
@@ -86,22 +80,57 @@ func toPB(app *config.Application, version string) *configpb.Application {
 	return b.Build()
 }
 
-// fromHandler returns the [configpb.Handler] form of h.
-func fromHandler(h config.Handler) *configpb.Handler {
-	usages := map[string]*configpb.MessageUsage{}
+// messageTypesOf returns each message type that a route of app names, once.
+func messageTypesOf(app *config.Application) []*configpb.MessageType {
+	var types []*configpb.MessageType
 
-	for route := range h.RouteSet().Routes() {
-		name, routeType, ok := resolve(route)
-		if !ok {
+	seen := map[uuid.UUID]struct{}{}
+
+	for route := range app.RouteSet().Routes() {
+		id := route.MessageTypeID.Get().AsStd()
+
+		if _, ok := seen[id]; ok {
 			continue
 		}
 
-		direction := routeType.Direction()
+		seen[id] = struct{}{}
+		types = append(types, messageTypeOfRoute(route))
+	}
 
-		usages[name] = configpb.NewMessageUsageBuilder().
-			WithIsConsumed(direction.Has(config.InboundDirection)).
-			WithIsProduced(direction.Has(config.OutboundDirection)).
-			Build()
+	return types
+}
+
+// messageTypeOfRoute returns the [configpb.MessageType] of the message type
+// that route is for.
+//
+// The name is the Go name of the type without its package. The type arguments of
+// a generic type keep their packages, as [reflect.Type.Name] gives them.
+//
+// The route must be valid for executing an application, which is what
+// [FromApplication] checks. Such a route has a message type, a message type ID,
+// a message type name and a route type.
+func messageTypeOfRoute(route *config.Route) *configpb.MessageType {
+	goType := route.MessageType.Get().ReflectType()
+
+	// A message type may be a pointer, which has no name of its own.
+	if goType.Kind() == reflect.Pointer {
+		goType = goType.Elem()
+	}
+
+	return configpb.NewMessageTypeBuilder().
+		WithId(uuidpb.FromStd(route.MessageTypeID.Get().AsStd())).
+		WithName(goType.Name()).
+		WithQualifiedName(route.MessageTypeName.Get()).
+		WithKind(messageKindToPB(route.RouteType.Get())).
+		Build()
+}
+
+// fromHandler returns the [configpb.Handler] form of h.
+func fromHandler(h config.Handler) *configpb.Handler {
+	var routes []*configpb.Route
+
+	for route := range h.RouteSet().Routes() {
+		routes = append(routes, routeToPB(route))
 	}
 
 	b := configpb.NewHandlerBuilder().
@@ -115,7 +144,7 @@ func fromHandler(h config.Handler) *configpb.Handler {
 				configpb.HandlerType_HANDLER_TYPE_PROJECTION,
 			),
 		).
-		WithMessages(usages).
+		WithRoutes(routes).
 		WithIsDisabled(h.IsDisabled()).
 		WithConcurrencyPreference(concurrencyPreferenceOf(h))
 
@@ -126,18 +155,33 @@ func fromHandler(h config.Handler) *configpb.Handler {
 	return b.Build()
 }
 
-// resolve returns the message type name and the type of the given route. The
-// result is false if the route lacks either.
-func resolve(r *config.Route) (string, config.RouteType, bool) {
-	name, hasName := r.MessageTypeName.TryGet()
-	routeType, hasType := r.RouteType.TryGet()
-
-	return name, routeType, hasName && hasType
+// routeToPB returns the [configpb.Route] form of route.
+//
+// The route must be valid for executing an application, which is what
+// [FromApplication] checks. Such a route has a message type ID and a route
+// type.
+func routeToPB(route *config.Route) *configpb.Route {
+	return configpb.NewRouteBuilder().
+		WithMessageTypeId(uuidpb.FromStd(route.MessageTypeID.Get().AsStd())).
+		WithRouteType(routeTypeToPB(route.RouteType.Get())).
+		Build()
 }
 
-// messageKindOf returns the kind of message that a route of the given type
+// routeTypeToPB returns the [configpb.RouteType] of t.
+func routeTypeToPB(t config.RouteType) configpb.RouteType {
+	return config.MapByRouteType(
+		t,
+		configpb.RouteType_ROUTE_TYPE_HANDLES_COMMAND,
+		configpb.RouteType_ROUTE_TYPE_HANDLES_EVENT,
+		configpb.RouteType_ROUTE_TYPE_EXECUTES_COMMAND,
+		configpb.RouteType_ROUTE_TYPE_RECORDS_EVENT,
+		configpb.RouteType_ROUTE_TYPE_SCHEDULES_DEADLINE,
+	)
+}
+
+// messageKindToPB returns the kind of message that a route of the given type
 // carries.
-func messageKindOf(t config.RouteType) configpb.MessageKind {
+func messageKindToPB(t config.RouteType) configpb.MessageKind {
 	return message.MapByKind(
 		t.MessageKind(),
 		configpb.MessageKind_MESSAGE_KIND_COMMAND,

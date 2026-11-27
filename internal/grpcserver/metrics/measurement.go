@@ -3,40 +3,43 @@ package metrics
 import (
 	"fmt"
 
-	"github.com/dogmatiq/protobuf/metricsgrpc"
 	"google.golang.org/protobuf/proto"
 )
 
-// Measurement collects the samples that one run of a group's check reports.
-// [SampleSet.AfterMeasuring] returns a sample set of these samples.
+// Measurement holds the metrics that one run of a group's check reports.
+// [SampleSet.AfterMeasuring] returns a sample set of these metrics.
 //
 // [Group.Measure] makes a measurement.
 type Measurement struct {
 	group   Group
-	samples map[sampleKey]*metricsgrpc.WatchMetricsResponse_Sample
+	metrics map[metricSubject]proto.Message
 }
 
-// Observe adds the result of [Manifest.NewSample] for the given subject and
-// value.
+// Report adds the current value of one metric for one subject to the
+// measurement. The argument is one of the metric messages of the protocol, such
+// as `EventStreamLength`, with its subject and its value set.
 //
-// It panics when [Manifest.NewSample] does, if the group does not report the
-// value's metric, or if the measurement already has a sample of the same metric
+// A check stops reporting a subject by leaving it out of the measurement. The
+// sample set then sends a tombstone for it, so a check never reports a metric
+// without a value.
+//
+// It panics if the group does not report the message's metric, if the message
+// has no value, or if the measurement already has a report for the same metric
 // and subject.
-func (m *Measurement) Observe(subject []byte, value proto.Message) {
-	sample := m.group.manifest.NewSample(subject, value)
-	key := keyOf(sample)
+func (m *Measurement) Report(metric proto.Message) {
+	ms := metricSubjectOf(metric)
 
-	if !m.group.reports(key.MetricIndex) {
-		panic(fmt.Sprintf("%s is not a metric of the group", proto.MessageName(value)))
+	if !m.group.reports(ms.Metric) {
+		panic(fmt.Sprintf("%s is not a metric of the group", ms.Metric))
 	}
 
-	if _, ok := m.samples[key]; ok {
-		panic(fmt.Sprintf(
-			"%s has two reports of subject %x",
-			proto.MessageName(value),
-			subject,
-		))
+	if !hasValue(metric) {
+		panic(fmt.Sprintf("%s has no value, so there is nothing to report", ms.Metric))
 	}
 
-	m.samples[key] = sample
+	if _, ok := m.metrics[ms]; ok {
+		panic(fmt.Sprintf("%s has two reports of subject %x", ms.Metric, ms.Subject))
+	}
+
+	m.metrics[ms] = metric
 }

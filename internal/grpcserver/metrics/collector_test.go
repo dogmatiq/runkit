@@ -49,9 +49,9 @@ func TestCollector(t *testing.T) {
 					return err
 				}
 
-				m.Observe(
-					[]byte("a"),
+				m.Report(
 					metricsgrpc.NewEventStreamLengthBuilder().
+						WithSubject(subjectOf('a')).
 						WithWatermark(w).
 						Build(),
 				)
@@ -74,9 +74,16 @@ func TestCollector(t *testing.T) {
 		return NewGroup(
 			ClusterManifest,
 			func(_ context.Context, m *Measurement) error {
-				m.Observe(
-					[]byte("b"),
-					new(metricsgrpc.AggregateInstanceEventStreamBindings),
+				m.Report(
+					metricsgrpc.NewAggregateInstanceEventStreamBindingsBuilder().
+						WithSubject(
+							metricsgrpc.NewHandlerEventStreamSubjectBuilder().
+								WithHandlerKey(uuidOf('h')).
+								WithEventStreamId(uuidOf('b')).
+								Build(),
+						).
+						WithCurrentCount(1).
+						Build(),
 				)
 				return nil
 			},
@@ -110,7 +117,7 @@ func TestCollector(t *testing.T) {
 		var subjects []string
 
 		for message := range r.Samples.ChangesSince(zero) {
-			subjects = append(subjects, string(message.GetSample().GetSubject()))
+			subjects = append(subjects, labelOf(message.GetSample()))
 		}
 
 		slices.Sort(subjects)
@@ -124,16 +131,11 @@ func TestCollector(t *testing.T) {
 
 		for message := range r.Samples.ChangesSince(zero) {
 			sample := message.GetSample()
-			if string(sample.GetSubject()) != "a" {
+			if !sample.HasEventStreamLength() || labelOf(sample) != "a" {
 				continue
 			}
 
-			var length metricsgrpc.EventStreamLength
-			if err := proto.Unmarshal(sample.GetValue(), &length); err != nil {
-				t.Fatal(err)
-			}
-
-			return length.GetWatermark()
+			return sample.GetEventStreamLength().GetWatermark()
 		}
 
 		t.Fatal("the result has no sample for the subject")
@@ -283,9 +285,11 @@ func TestCollector(t *testing.T) {
 								return ctx.Err()
 							}
 
-							m.Observe(
-								[]byte("a"),
-								new(metricsgrpc.EventStreamLength),
+							m.Report(
+								metricsgrpc.NewEventStreamLengthBuilder().
+									WithSubject(subjectOf('a')).
+									WithWatermark(1).
+									Build(),
 							)
 
 							return nil
@@ -329,9 +333,11 @@ func TestCollector(t *testing.T) {
 							}
 
 							<-unblock
-							m.Observe(
-								[]byte("a"),
-								new(metricsgrpc.EventStreamLength),
+							m.Report(
+								metricsgrpc.NewEventStreamLengthBuilder().
+									WithSubject(subjectOf('a')).
+									WithWatermark(1).
+									Build(),
 							)
 
 							return nil

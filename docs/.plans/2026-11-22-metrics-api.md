@@ -3,10 +3,11 @@
 ## Where the work stands
 
 The protobuf bump, the cluster ID, the move of the event-stream service, the
-schema changes for the bindings, the service with its two calls, and the two
-metrics that the cluster call reports are done. The branch is `metrics-api`. The
-protobuf release is v0.12.0, which has the two calls `WatchNodeMetrics` and
-`WatchClusterMetrics`. The next task reports the gauges of queues and handlers.
+schema changes for the bindings, the service with its two calls, and the fifteen
+metrics of the cluster call are done. The branch is `metrics-api`. The protobuf
+release is v0.12.0, which has the two calls `WatchNodeMetrics` and
+`WatchClusterMetrics`. The next task adds the running totals, which are the
+first metrics of the node call.
 
 ## Context
 
@@ -17,14 +18,14 @@ RunKit node. A client such as Stories can then read the metrics that a node
 supports without consuming event payloads. It is part of
 [#140](https://github.com/dogmatiq/runkit/issues/140).
 
-This issue chooses the set of metrics that RunKit supports.
-[#156](https://github.com/dogmatiq/runkit/issues/156), the ProjectionAPI, needs
-the set to include the compaction state now, and the reset state once #156
-builds reset. [#153](https://github.com/dogmatiq/runkit/issues/153), the
-EngineAPI, needs the same node ID, cluster ID and application identity in its
-preamble. The OpenTelemetry metrics are
-[#120](https://github.com/dogmatiq/runkit/issues/120), and stay out of this
-plan.
+This issue chooses the set of metrics that RunKit supports. `ProjectionAPI`
+reports the compaction state and the reset state, and
+[#156](https://github.com/dogmatiq/runkit/issues/156) serves that API, so this
+plan includes neither state.
+[#153](https://github.com/dogmatiq/runkit/issues/153), the EngineAPI, needs the
+same node ID, cluster ID and application identity in its preamble. The
+OpenTelemetry metrics are [#120](https://github.com/dogmatiq/runkit/issues/120),
+and stay out of this plan.
 
 What the code shows today:
 
@@ -53,26 +54,23 @@ What the code shows today:
 ## Decided in planning
 
 - **The supported set.** `EventStreamLength`; `AggregateInstanceEventStreamBindings`;
-  `AggregateInstancesInMemory`; `ProcessInstancesInMemory`;
   `QueueCommands{Pending,Due,Failing,Removed}` and
   `QueueDeadlines{Pending,Due,Failing,Removed}`;
   `HandlerCommands{Pending,Due,Failing,Handled}`;
   `HandlerDeadlines{Pending,Due,Failing,Handled,Canceled}`;
-  `HandlerEvents{Recorded,Handled,Pending,Failing}`; `ProcessInstancesEnded`;
-  `ProjectionCompactionState` and
-  `ProjectionCompactions{Completed,Failed,DeadlineExceeded,Canceled}`.
+  `HandlerEvents{Recorded,Handled,Failing}`; `HandlerEventStreamLag`; and
+  `ProcessInstancesEnded`.
   `ProcessInstanceQueueBindings` is in the set, because its index measured well,
-  as the task for the schema changes says. `ProjectionResetState` is not in the
-  set, because RunKit cannot reset a projection yet, and advertising a metric
-  that a node can't measure fails the whole call. #156 adds it when reset
-  exists.
-- **The two in-memory metrics count the instances that are loaded for a
-  delivery in progress.** The protocol's definition of `value`, "the
-  instances that the engine holds in memory", is met. Its purpose clause,
-  "without loading them from storage", is not, because RunKit keeps no instance
-  between deliveries. The docs say so. The protocol is expected to gain separate
-  counts for "warm" and "active" instances, so these two metrics may move to the
-  new "active" one later.
+  as the task for the schema changes says. The set is every metric in protocol
+  v0.12.0, except two groups. `AggregateInstancesInMemory` and
+  `ProcessInstancesInMemory` are left out because RunKit keeps no instance
+  between deliveries, so it can't report what those two define.
+  [dogmatiq/protobuf#49][protobuf-issue] proposes to remove them from the
+  protocol. The four compaction totals,
+  `ProjectionCompactions{Completed,Failed,DeadlineExceeded,Canceled}`, are left
+  out because `ProjectionAPI` reports compactions, and a total suits a metrics
+  system such as OpenTelemetry. [dogmatiq/protobuf#51][protobuf-compactions]
+  proposes to remove them from the protocol.
 - **Reach.** The protocol has two calls. The node call describes only the work
   that the node owns, and the cluster call describes the whole cluster, and any
   node can serve it. A metric that every node can read exactly from the database
@@ -80,21 +78,21 @@ What the code shows today:
   no ownership rule: `EventStreamLength`,
   `AggregateInstanceEventStreamBindings`, and the pending, due and failing
   counts of queues and handlers. The task for each other metric chooses its
-  call. The running totals, the in-flight instance counts and the compaction
-  state are what only a node knows, from its own work, so they are the node
-  call's.
-- **The bindings counter table.** A table keyed by `(handler_key, stream_id)`,
-  with a count of instances, goes into the unreleased v2.0.0 schema, so it needs
-  no handling of mixed versions. The v2.0.0 migration fills it from the
-  instances that a database at the earlier schema version already has bound.
-  The table is named `aggregate_stream_binding_counts`, and it needs no striped
-  rows, because the stream's lock already serializes its updates.
-  `runkit.save_aggregate_instance` increments it at the one place where an instance's `stream_id` changes from
-  NULL to a stream. The transaction already holds the stream's lock there, so
-  the increment adds no wait. An index on `aggregate_instances` would still
-  count every entry of the handler on each refresh, and aggregate instances are
-  never deleted, so the table is better. A column on `event_streams` can't hold
-  the count, because the metric reports a separate count for each handler.
+  call. The running totals are what only a node knows, from its own work, so
+  they are the node call's.
+- **The bindings are counted over an index, not in a counter table.** An index
+  on `aggregate_instances (handler_key, stream_id) WHERE stream_id IS NOT NULL`
+  gives the count for each handler and stream, and the database maintains it, so
+  no function, trigger or second statement has to, and it can't drift from the
+  instances. On a scratch database with three million instances, a count over
+  the index took 0.2 to 0.4 s, and a new instance cost no more to write, against
+  about 130 us for the upsert of a counter table. The count grows with the
+  instances, but each group runs under a duty cycle, so only the age of the
+  figure grows, and the figure changes slowly. If a deployment finds the count
+  too slow, the step after is a counter table, keyed by handler and stream and
+  counted in `runkit.save_aggregate_instance`, which reads in under a
+  millisecond at any size. A first version of that table was built and is
+  replaced by the index, in its own task.
 - **The process bindings use a partial index** on
   `process_instances (handler_key, deadline_queue_id) WHERE NOT ended`, because
   process instances end, and a counter would need decrements and would have one
@@ -271,6 +269,18 @@ are already bound, and one builds the index concurrently. The changelog entry
 for the schema change says that the upgrade takes longer the more instances
 there are.
 
+### [ ] Replace the aggregate counter table with an index
+
+Remove the table `aggregate_stream_binding_counts` from
+[internal/schema/internal/current/20-aggregate.sql](../../internal/schema/internal/current/20-aggregate.sql),
+the block in `save_aggregate_instance` that counts a binding, the migration step
+`40-count-aggregate-stream-bindings` and their tests. Add the index, created in
+the v2.0.0 migration only if it doesn't exist, because `CREATE INDEX` locks its
+table even when the index exists, as the comment on the index of the process
+instances explains. The schema is unreleased, so no upgrade path is needed. The
+group that reads the count is rewritten for the typed subjects of protocol
+v0.13.0 in any case, and it then counts over the index.
+
 ### [x] Serve the two calls with the collector ([6b8262a], [52c5806])
 
 The protocol has two calls, so the service is `MetricsService`, in
@@ -306,7 +316,7 @@ handler's key followed by the stream's ID. The `event_streams` table holds only
 the application's own streams, because a checkpoint can name a remote stream
 that the table doesn't hold, so remote streams are excluded.
 
-### [x] Report the gauges of queues and handlers for commands and deadlines
+### [x] Report the gauges of queues and handlers for commands and deadlines ([68ece0e], [8580e9e])
 
 The pending, due and failing counts for each queue and each handler are the
 group `QueuedMessages`, and the count of in-progress process instances for each
@@ -318,49 +328,49 @@ time it spends measuring, so the bindings need no interval of their own.
 Measuring the cost of the queries on a large engine is part of the verification
 task.
 
-### [ ] Add counters, the running totals and the in-flight instance counts
+### [ ] Add counters, the running totals
 
-Handled, canceled, recorded, removed and ended, and the instances that are
-loaded for a delivery in progress. The count of those goes up when a delivery
-loads an instance, and down when the delivery's transaction ends, in
-[internal/aggregate/commandsink.go](../../internal/aggregate/commandsink.go) and
-[internal/process/instance.go](../../internal/process/instance.go).
+Handled, canceled, recorded, removed and ended.
 
 This is the hardest design. `Sink.Deliver` returns only an error, so it can't
 say whether a message was handled or canceled, and counts must increase only
 after the transaction commits. Show the design in words, before any code.
 
-### [ ] Report the events that handlers have pending, handled and failing
+The protocol counts for each handler.
+[dogmatiq/protobuf#50][protobuf-by-type] asks it to count by message type as
+well, so this task counts for each handler until the protocol changes.
 
-For process and projection handlers, from the consumer's tracked checkpoint, and
-never by calling application code from the metrics path. Add a read-only
-accessor to the failure tracker. Measure the exact count of pending events on
-about a million events, and decide on a timeout, before relying on it.
+### [ ] Report each handler's event stream lag, and its handled and failing events
 
-### [ ] Report the compaction state and totals
+For process and projection handlers, and never by calling application code from
+the metrics path. Both go on the node call, because only the node that consumes
+a stream for a handler knows how far the handler has read.
 
-In [internal/projection/compactor.go](../../internal/projection/compactor.go):
-the compaction that is running, the previous one with its outcome and interval,
-the planned next one, and the four totals. Check how the compactor treats a
-deadline: the supervisor retries it as a failure today, and the protocol says it
-isn't one.
+`HandlerEventStreamLag` counts the events of any type after the offset that the
+handler has reached, so it needs no count of the events of the handler's types.
+It comes from the consumer's reading position and the stream's length, not from
+the stored checkpoint, because the stored checkpoint can trail past the events
+that the handler skips, as the contract of the sink in
+[internal/eventstream/sink.go](../../internal/eventstream/sink.go) says. A
+segment's stream length is absent if its source doesn't know it, and the task
+decides what to report then.
+
+`HandlerEventsFailing` counts the streams on which the handler's sink is
+failing, because a stream stops at a failing event and the consumer retries it.
+It comes from the tracker of the sink's failures, in
+[internal/eventstream/consumer.go](../../internal/eventstream/consumer.go),
+which needs a read-only accessor that says whether a streak is in progress. That
+tracker has no quiet period, so a streak ends at the next success.
 
 ### [ ] Write the documentation and the changelog
 
-The supported set, each omission, and each protocol gap. File an issue in
-dogmatiq/protobuf, after the maintainer approves its wording because that
-repository is public. The issue makes three points about
-`AggregateInstancesInMemory` and `ProcessInstancesInMemory`:
-
-- Each defines `value` as the instances that the engine holds in memory. An
-  engine that loads an instance for each delivery can report that.
-- Each also gives a purpose, "without loading them from storage". An engine
-  that loads an instance for each delivery can't meet that purpose.
-- RunKit is an engine of that kind, because it keeps no instance between
-  deliveries.
-
-It asks which of the two the protocol requires, or whether to add the "warm" and
-"active" counts that are expected.
+The supported set, each omission, and each protocol gap. The omissions are
+`AggregateInstancesInMemory` and `ProcessInstancesInMemory`, which
+[dogmatiq/protobuf#49][protobuf-issue] proposes to remove from the protocol, and
+the four compaction totals, which
+[dogmatiq/protobuf#51][protobuf-compactions] proposes to remove. A protocol gap
+is the count by message type, which [dogmatiq/protobuf#50][protobuf-by-type]
+asks for.
 
 Also update the `WithListenAddress` doc comment, which must say that metrics are
 served to any client that can connect, as events are; the README; and
@@ -386,7 +396,6 @@ tests for the xtesting helpers themselves.
   and the docs must say so.
 - Per-queue subjects include the IDs of old nodes, so zero subjects need
   pruning, or the maps grow.
-- An exact count of pending events may be slow on a large stream.
 - Metrics are served only where `WithListenAddress` is set, and with whatever
   authentication the application configured.
 
@@ -394,20 +403,30 @@ tests for the xtesting helpers themselves.
 
 - The OpenTelemetry metrics and traces
   ([#120](https://github.com/dogmatiq/runkit/issues/120)).
-- `ProjectionResetState`, which #156 adds when reset exists.
 - The engine API ([#153](https://github.com/dogmatiq/runkit/issues/153)) and the
   projection API ([#156](https://github.com/dogmatiq/runkit/issues/156)), apart
   from the groundwork that they share.
+- The compaction totals. `ProjectionAPI.GetCompactions` reports the compaction
+  that is running, the previous one and the planned next one, and #156 serves
+  that call. OpenTelemetry records how long each compaction took, by outcome,
+  which also gives the totals. Check how the compactor treats a deadline there:
+  the supervisor retries it as a failure today, and the protocol says it isn't
+  one.
 
 <!-- references -->
 
 [0db592b]: https://github.com/dogmatiq/runkit/commit/0db592b
 [52c5806]: https://github.com/dogmatiq/runkit/commit/52c5806
+[68ece0e]: https://github.com/dogmatiq/runkit/commit/68ece0e
 [69b66ab]: https://github.com/dogmatiq/runkit/commit/69b66ab
 [6b5d2a7]: https://github.com/dogmatiq/runkit/commit/6b5d2a7
 [6b8262a]: https://github.com/dogmatiq/runkit/commit/6b8262a
+[8580e9e]: https://github.com/dogmatiq/runkit/commit/8580e9e
 [85bc862]: https://github.com/dogmatiq/runkit/commit/85bc862
 [a2908f9]: https://github.com/dogmatiq/runkit/commit/a2908f9
 [c246401]: https://github.com/dogmatiq/runkit/commit/c246401
 [d85d5e5]: https://github.com/dogmatiq/runkit/commit/d85d5e5
 [dfad5e3]: https://github.com/dogmatiq/runkit/commit/dfad5e3
+[protobuf-by-type]: https://github.com/dogmatiq/protobuf/issues/50
+[protobuf-compactions]: https://github.com/dogmatiq/protobuf/issues/51
+[protobuf-issue]: https://github.com/dogmatiq/protobuf/issues/49

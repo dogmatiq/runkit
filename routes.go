@@ -65,19 +65,6 @@ func commandHandlersForQueueRouter(appConfig *config.Application) map[uuid.UUID]
 	return handlers
 }
 
-// commandHandlerKeys returns the key of the handler of each command type, keyed
-// by the type's ID, from the handlers that [commandHandlersForQueueRouter]
-// returns.
-func commandHandlerKeys(handlers map[uuid.UUID]messagequeue.CommandHandler) map[uuid.UUID]uuid.UUID {
-	keys := make(map[uuid.UUID]uuid.UUID, len(handlers))
-
-	for typeID, handler := range handlers {
-		keys[typeID] = handler.Key
-	}
-
-	return keys
-}
-
 // consumedEventTypeIDs returns the message type IDs of every event type that
 // is routed to a non-disabled handler within the given application.
 func consumedEventTypeIDs(appConfig *config.Application) *uuidset.Set {

@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
-	"encoding/binary"
-	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -47,7 +45,7 @@ func TestMetricsService(t *testing.T) {
 		server := &Server{
 			ListenAddress: ":0",
 			MetricsAPI: &MetricsService{
-				ClusterGroups:       metrics.ClusterGroups(db, nil),
+				ClusterGroups:       metrics.ClusterGroups(db),
 				NodeID:              nodeID,
 				ClusterID:           clusterID,
 				Application:         application,
@@ -309,94 +307,6 @@ func TestMetricsService_measuresAgainAfterTheLastCallEnds(t *testing.T) {
 	)
 }
 
-func TestMetricsService_queuedCommands(t *testing.T) {
-	xtesting.RunEngines(
-		t,
-		func(t testing.TB, cluster *xtesting.Cluster, db *sql.DB) {
-			client, ctx := newMetricsClient(t, cluster)
-			responses := watchClusterMetrics(t, ctx, client)
-
-			preamble := responses.receive().GetPreamble()
-			names := preamble.GetSupportedMetrics()
-			handlerKey := preamble.GetApplication().GetHandlers()[0].GetIdentity().GetKey().AsStd()
-
-			// The handler fails every command, so the command stays in its queue
-			// and is counted as failing.
-			xtesting.ExecuteCommand(t, cluster, stubs.CommandA1)
-
-			want := map[string]uint64{
-				"dogma.metrics.v1alpha1.HandlerCommandsPending": 1,
-				"dogma.metrics.v1alpha1.HandlerCommandsFailing": 1,
-			}
-			got := map[string]uint64{}
-
-			for {
-				match := true
-				for name, count := range want {
-					match = match && got[name] == count
-				}
-
-				if match {
-					return
-				}
-
-				sample := responses.receive().GetSample()
-				if sample == nil {
-					continue
-				}
-
-				name := names[sample.GetMetricIndex()]
-				if _, ok := want[name]; !ok || !bytes.Equal(sample.GetSubject(), handlerKey[:]) {
-					continue
-				}
-
-				var count uint64
-
-				switch name {
-				case "dogma.metrics.v1alpha1.HandlerCommandsPending":
-					value := &metricsgrpc.HandlerCommandsPending{}
-					if err := proto.Unmarshal(sample.GetValue(), value); err != nil {
-						t.Fatal(err)
-					}
-					count = value.GetCurrentCount()
-
-				case "dogma.metrics.v1alpha1.HandlerCommandsFailing":
-					value := &metricsgrpc.HandlerCommandsFailing{}
-					if err := proto.Unmarshal(sample.GetValue(), value); err != nil {
-						t.Fatal(err)
-					}
-					count = value.GetCurrentCount()
-				}
-
-				got[name] = count
-			}
-		},
-		failingHandlerApp(),
-	)
-}
-
-// failingHandlerApp returns a handler route for an integration that fails every
-// command that it handles.
-func failingHandlerApp() dogma.HandlerRoute {
-	return dogma.ViaIntegration(
-		&stubs.IntegrationMessageHandlerStub{
-			ConfigureFunc: func(c dogma.IntegrationConfigurer) {
-				c.Identity("<failing>", "7d3a1c52-4b8e-4f60-9a2d-6e1b0c8f5a74")
-				c.Routes(
-					dogma.HandlesCommand[*stubs.CommandStub[stubs.TypeA]](),
-				)
-			},
-			HandleCommandFunc: func(
-				context.Context,
-				dogma.IntegrationCommandScope,
-				dogma.Command,
-			) error {
-				return errors.New("<failure>")
-			},
-		},
-	)
-}
-
 func TestMetricsService_aggregateInstanceEventStreamBindings(t *testing.T) {
 	xtesting.RunEngines(
 		t,
@@ -435,19 +345,7 @@ func clusterMetricNames() []string {
 	return []string{
 		prefix + "AggregateInstanceEventStreamBindings",
 		prefix + "EventStreamLength",
-		prefix + "HandlerCommandsDue",
-		prefix + "HandlerCommandsFailing",
-		prefix + "HandlerCommandsPending",
-		prefix + "HandlerDeadlinesDue",
-		prefix + "HandlerDeadlinesFailing",
-		prefix + "HandlerDeadlinesPending",
 		prefix + "ProcessInstanceQueueBindings",
-		prefix + "QueueCommandsDue",
-		prefix + "QueueCommandsFailing",
-		prefix + "QueueCommandsPending",
-		prefix + "QueueDeadlinesDue",
-		prefix + "QueueDeadlinesFailing",
-		prefix + "QueueDeadlinesPending",
 	}
 }
 
@@ -538,8 +436,8 @@ type metricsReceiver struct {
 	// in the sample that the call received last for the pair.
 	Bindings map[bindingKey]uint64
 
-	// Revisions maps each pair of metric index and subject to the revision of
-	// the sample that the call received last for the pair.
+	// Revisions maps each pair of metric and subject to the revision of the
+	// sample that the call received last for the pair.
 	Revisions map[string][]byte
 }
 
@@ -559,49 +457,29 @@ func (r *metricsReceiver) receive() *metricsgrpc.WatchMetricsResponse {
 // receiver tracks, which are the event stream lengths and the aggregate
 // bindings, and records its value. It returns the sample's revision.
 //
-// It fails the test if the sample's subject differs from the subject that its
-// value implies, if its value is lower than an earlier sample's value for the
-// same subject, or if the revision of any sample or Tombstone that it receives
+// It fails the test if the value of a sample is lower than an earlier sample's
+// value for the same subject, or if the revision of any sample that it receives
 // is not greater than the revision of the earlier one for the same metric and
 // subject.
 func (r *metricsReceiver) receiveSample() []byte {
 	r.T.Helper()
 
 	for {
-		res := r.receive()
-
-		if tombstone := res.GetTombstone(); tombstone != nil {
-			r.expectNewerRevision(
-				tombstone.GetMetricIndex(),
-				tombstone.GetSubject(),
-				tombstone.GetRevision(),
-			)
-
-			continue
-		}
-
-		sample := res.GetSample()
+		sample := r.receive().GetSample()
 		if sample == nil {
-			r.T.Fatal("expected a sample or a tombstone")
+			r.T.Fatal("expected a sample")
 		}
 
-		r.expectNewerRevision(
-			sample.GetMetricIndex(),
-			sample.GetSubject(),
-			sample.GetRevision(),
-		)
+		r.expectNewerRevision(sample)
 
-		switch sample.GetMetricIndex() {
-		case 0:
-			length := &metricsgrpc.EventStreamLength{}
-			if err := proto.Unmarshal(sample.GetValue(), length); err != nil {
-				r.T.Fatal(err)
-			}
+		if length, ok := sample.TryGetEventStreamLength(); ok {
+			id := length.GetSubject().GetEventStreamId().AsStd()
 
-			id := length.GetEventStreamId().AsStd()
-
-			if !bytes.Equal(sample.GetSubject(), id[:]) {
-				r.T.Fatalf("the subject %x is not the stream's ID %s", sample.GetSubject(), id)
+			if !length.HasWatermark() {
+				// A sample with no value tells the receiver that the engine
+				// stopped reporting the stream.
+				delete(r.Lengths, id)
+				return sample.GetRevision()
 			}
 
 			if length.GetWatermark() < r.Lengths[id] {
@@ -610,21 +488,18 @@ func (r *metricsReceiver) receiveSample() []byte {
 
 			r.Lengths[id] = length.GetWatermark()
 
-		case 1:
-			bindings := &metricsgrpc.AggregateInstanceEventStreamBindings{}
-			if err := proto.Unmarshal(sample.GetValue(), bindings); err != nil {
-				r.T.Fatal(err)
-			}
+			return sample.GetRevision()
+		}
 
+		if bindings, ok := sample.TryGetAggregateInstanceEventStreamBindings(); ok {
 			key := bindingKey{
-				bindings.GetHandlerKey().AsStd(),
-				bindings.GetEventStreamId().AsStd(),
+				bindings.GetSubject().GetHandlerKey().AsStd(),
+				bindings.GetSubject().GetEventStreamId().AsStd(),
 			}
 
-			subject := slices.Concat(key.HandlerKey[:], key.StreamID[:])
-
-			if !bytes.Equal(sample.GetSubject(), subject) {
-				r.T.Fatalf("the subject %x is not the handler's key and the stream's ID %x", sample.GetSubject(), subject)
+			if !bindings.HasCurrentCount() {
+				delete(r.Bindings, key)
+				return sample.GetRevision()
 			}
 
 			if bindings.GetCurrentCount() < r.Bindings[key] {
@@ -633,32 +508,35 @@ func (r *metricsReceiver) receiveSample() []byte {
 
 			r.Bindings[key] = bindings.GetCurrentCount()
 
-		default:
-			continue
+			return sample.GetRevision()
 		}
-
-		return sample.GetRevision()
 	}
 }
 
-// expectNewerRevision fails the test unless the revision is greater than that of
-// the earlier sample or Tombstone for the same metric and subject, and records
-// it.
+// expectNewerRevision fails the test unless the revision of the sample is
+// greater than that of the earlier sample for the same metric and subject, and
+// records it.
 func (r *metricsReceiver) expectNewerRevision(
-	metricIndex uint32,
-	subject []byte,
-	revision []byte,
+	sample *metricsgrpc.WatchMetricsResponse_Sample,
 ) {
 	r.T.Helper()
 
-	key := string(binary.BigEndian.AppendUint32(nil, metricIndex)) + string(subject)
+	message := sample.ProtoReflect()
+	field := message.WhichOneof(message.Descriptor().Oneofs().ByName("metric"))
+	metric := message.Get(field).Message()
 
-	if bytes.Compare(revision, r.Revisions[key]) <= 0 {
-		r.T.Fatalf(
-			"the revision %x is not greater than %x",
-			revision,
-			r.Revisions[key],
-		)
+	subject, err := proto.MarshalOptions{Deterministic: true}.Marshal(
+		metric.Get(metric.Descriptor().Fields().ByName("subject")).Message().Interface(),
+	)
+	if err != nil {
+		r.T.Fatal(err)
+	}
+
+	key := string(field.FullName()) + "/" + string(subject)
+	revision := sample.GetRevision()
+
+	if earlier, ok := r.Revisions[key]; ok && metricsgrpc.CompareRevisions(revision, earlier) <= 0 {
+		r.T.Fatalf("the revision %x is not greater than %x", revision, earlier)
 	}
 
 	r.Revisions[key] = revision

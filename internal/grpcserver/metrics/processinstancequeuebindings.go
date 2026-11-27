@@ -3,7 +3,6 @@ package metrics
 import (
 	"context"
 	"fmt"
-	"slices"
 	"uuid"
 
 	"github.com/dogmatiq/protobuf/metricsgrpc"
@@ -13,9 +12,8 @@ import (
 
 // ProcessInstanceQueueBindings returns the [Group] that reports the
 // [metricsgrpc.ProcessInstanceQueueBindings] metric for each pair of process
-// handler and queue. The subject of each report is the handler's key followed by
-// the queue's ID, or the handler's key alone for the instances that are bound
-// to no queue.
+// handler and queue. The subject of a report for the instances that are bound to
+// no queue has no queue.
 func ProcessInstanceQueueBindings(q xsql.Querier) Group {
 	return NewGroup(
 		ClusterManifest,
@@ -61,20 +59,21 @@ func measureProcessInstanceQueueBindings(
 			return fmt.Errorf("unable to scan process instance bindings: %w", err)
 		}
 
-		bindings := metricsgrpc.NewProcessInstanceQueueBindingsBuilder().
-			WithHandlerKey(uuidpb.FromStd(handlerKey)).
-			WithCurrentCount(instances)
-
-		subject := handlerKey[:]
+		subject := metricsgrpc.NewHandlerQueueSubjectBuilder().
+			WithHandlerKey(uuidpb.FromStd(handlerKey))
 
 		// An instance that is bound to no queue has a NULL queue ID, which is
 		// scanned as the nil UUID.
 		if queueID != uuid.Nil() {
-			bindings.WithQueueId(uuidpb.FromStd(queueID))
-			subject = slices.Concat(handlerKey[:], queueID[:])
+			subject.WithQueueId(uuidpb.FromStd(queueID))
 		}
 
-		m.Observe(subject, bindings.Build())
+		m.Report(
+			metricsgrpc.NewProcessInstanceQueueBindingsBuilder().
+				WithSubject(subject.Build()).
+				WithCurrentCount(instances).
+				Build(),
+		)
 	}
 
 	if err := rows.Err(); err != nil {

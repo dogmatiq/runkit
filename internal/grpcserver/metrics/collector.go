@@ -150,13 +150,13 @@ func (c *Collector) validate() {
 		panic("metrics maximum duty cycle must be above 0 and at most 1")
 	}
 
-	reported := map[uint32]struct{}{}
+	reported := map[string]struct{}{}
 	for _, g := range c.Groups {
-		for index := range g.metrics {
-			if _, ok := reported[index]; ok {
-				panic(fmt.Sprintf("two groups report %s", g.manifest.names[index]))
+		for name := range g.metrics {
+			if _, ok := reported[name]; ok {
+				panic(fmt.Sprintf("two groups report %s", name))
 			}
-			reported[index] = struct{}{}
+			reported[name] = struct{}{}
 		}
 	}
 }

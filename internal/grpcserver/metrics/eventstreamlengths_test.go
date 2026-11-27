@@ -3,6 +3,7 @@ package metrics_test
 import (
 	"context"
 	"testing"
+	"uuid"
 
 	"github.com/dogmatiq/protobuf/metricsgrpc"
 	"github.com/dogmatiq/protobuf/uuidpb"
@@ -33,44 +34,22 @@ func TestEventStreamLengths(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		want := map[string]proto.Message{
-			string(empty[:]): metricsgrpc.NewEventStreamLengthBuilder().
-				WithEventStreamId(uuidpb.FromStd(empty)).
-				WithWatermark(0).
-				Build(),
-			string(other[:]): metricsgrpc.NewEventStreamLengthBuilder().
-				WithEventStreamId(uuidpb.FromStd(other)).
-				WithWatermark(7).
-				Build(),
+		length := func(id uuid.UUID, watermark uint64) proto.Message {
+			return metricsgrpc.NewEventStreamLengthBuilder().
+				WithSubject(
+					metricsgrpc.NewEventStreamSubjectBuilder().
+						WithEventStreamId(uuidpb.FromStd(id)).
+						Build(),
+				).
+				WithWatermark(watermark).
+				Build()
 		}
 
 		var zero SampleSet
 
 		next, _ := zero.AfterMeasuring(measurement)
-		count := 0
 
-		for message := range next.ChangesSince(zero) {
-			sample := message.GetSample()
-			count++
-
-			var got metricsgrpc.EventStreamLength
-			if err := proto.Unmarshal(sample.GetValue(), &got); err != nil {
-				t.Fatal(err)
-			}
-
-			if !proto.Equal(&got, want[string(sample.GetSubject())]) {
-				t.Fatalf(
-					"subject %x: got %v, want %v",
-					sample.GetSubject(),
-					&got,
-					want[string(sample.GetSubject())],
-				)
-			}
-		}
-
-		if count != len(want) {
-			t.Fatalf("got %d samples, want %d", count, len(want))
-		}
+		expectMetrics(t, next, length(empty, 0), length(other, 7))
 	})
 
 	t.Run("it reports nothing when there are no event streams", func(t *testing.T) {

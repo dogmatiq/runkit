@@ -3,7 +3,6 @@ package metrics
 import (
 	"context"
 	"fmt"
-	"slices"
 	"uuid"
 
 	"github.com/dogmatiq/protobuf/metricsgrpc"
@@ -13,8 +12,7 @@ import (
 
 // AggregateInstanceEventStreamBindings returns the group that reports the
 // [metricsgrpc.AggregateInstanceEventStreamBindings] metric for each pair of
-// aggregate handler and event stream. The subject of each report is the
-// handler's key followed by the stream's ID.
+// aggregate handler and event stream.
 func AggregateInstanceEventStreamBindings(q xsql.Querier) Group {
 	return NewGroup(
 		ClusterManifest,
@@ -58,11 +56,14 @@ func measureAggregateInstanceEventStreamBindings(
 			return fmt.Errorf("unable to scan aggregate instance bindings: %w", err)
 		}
 
-		m.Observe(
-			slices.Concat(handlerKey[:], streamID[:]),
+		m.Report(
 			metricsgrpc.NewAggregateInstanceEventStreamBindingsBuilder().
-				WithHandlerKey(uuidpb.FromStd(handlerKey)).
-				WithEventStreamId(uuidpb.FromStd(streamID)).
+				WithSubject(
+					metricsgrpc.NewHandlerEventStreamSubjectBuilder().
+						WithHandlerKey(uuidpb.FromStd(handlerKey)).
+						WithEventStreamId(uuidpb.FromStd(streamID)).
+						Build(),
+				).
 				WithCurrentCount(instances).
 				Build(),
 		)

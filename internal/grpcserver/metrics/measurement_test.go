@@ -36,25 +36,49 @@ func TestMeasurement(t *testing.T) {
 		return m
 	}
 
-	t.Run("func Observe()", func(t *testing.T) {
-		t.Run("it builds a sample from each report", func(t *testing.T) {
+	// length returns a length of the event stream with the given ID.
+	length := func(id byte, watermark uint64) *metricsgrpc.EventStreamLength {
+		return metricsgrpc.NewEventStreamLengthBuilder().
+			WithSubject(subjectOf(id)).
+			WithWatermark(watermark).
+			Build()
+	}
+
+	t.Run("func Report()", func(t *testing.T) {
+		t.Run("it makes a sample of each metric", func(t *testing.T) {
 			var zero SampleSet
 
 			m := measurementOf(t, lengthName, bindingName)
-			m.Observe([]byte("a"), new(metricsgrpc.EventStreamLength))
-			m.Observe([]byte("b"), new(metricsgrpc.AggregateInstanceEventStreamBindings))
+			m.Report(length(1, 10))
+			m.Report(
+				metricsgrpc.NewAggregateInstanceEventStreamBindingsBuilder().
+					WithSubject(
+						metricsgrpc.NewHandlerEventStreamSubjectBuilder().
+							WithHandlerKey(uuidOf(2)).
+							WithEventStreamId(uuidOf(3)).
+							Build(),
+					).
+					WithCurrentCount(5).
+					Build(),
+			)
 
 			next, _ := zero.AfterMeasuring(m)
-			names := ClusterManifest.Names()
-			got := map[string]string{}
+
+			var gotLengths, gotBindings int
 
 			for message := range next.ChangesSince(zero) {
 				sample := message.GetSample()
-				got[string(sample.GetSubject())] = names[sample.GetMetricIndex()]
+
+				switch {
+				case sample.HasEventStreamLength():
+					gotLengths++
+				case sample.HasAggregateInstanceEventStreamBindings():
+					gotBindings++
+				}
 			}
 
-			if len(got) != 2 || got["a"] != lengthName || got["b"] != bindingName {
-				t.Fatalf("got metrics %v, want a: %q and b: %q", got, lengthName, bindingName)
+			if gotLengths != 1 || gotBindings != 1 {
+				t.Fatalf("got %d lengths and %d bindings, want 1 of each", gotLengths, gotBindings)
 			}
 		})
 
@@ -62,18 +86,50 @@ func TestMeasurement(t *testing.T) {
 			m := measurementOf(t, lengthName)
 
 			xtesting.ExpectPanic(t, func() {
-				m.Observe(nil, new(metricsgrpc.AggregateInstanceEventStreamBindings))
+				m.Report(
+					metricsgrpc.NewAggregateInstanceEventStreamBindingsBuilder().
+						WithSubject(
+							metricsgrpc.NewHandlerEventStreamSubjectBuilder().
+								WithHandlerKey(uuidOf(1)).
+								WithEventStreamId(uuidOf(2)).
+								Build(),
+						).
+						WithCurrentCount(1).
+						Build(),
+				)
 			})
 		})
 
-		t.Run("it panics if the measurement already has a sample of the metric and subject", func(t *testing.T) {
+		t.Run("it panics if the measurement already has the metric of the subject", func(t *testing.T) {
 			m := measurementOf(t, lengthName)
-			value := new(metricsgrpc.EventStreamLength)
-			m.Observe(nil, value)
+			m.Report(length(1, 10))
 
 			xtesting.ExpectPanic(t, func() {
-				m.Observe(nil, value)
+				m.Report(length(1, 20))
 			})
+		})
+
+		t.Run("it accepts the same metric of another subject", func(t *testing.T) {
+			m := measurementOf(t, lengthName)
+			m.Report(length(1, 10))
+			m.Report(length(2, 10))
+		})
+
+		t.Run("it panics if the metric has no value", func(t *testing.T) {
+			m := measurementOf(t, lengthName)
+
+			xtesting.ExpectPanic(t, func() {
+				m.Report(
+					metricsgrpc.NewEventStreamLengthBuilder().
+						WithSubject(subjectOf(1)).
+						Build(),
+				)
+			})
+		})
+
+		t.Run("it accepts a metric with a value of zero", func(t *testing.T) {
+			m := measurementOf(t, lengthName)
+			m.Report(length(1, 0))
 		})
 	})
 }

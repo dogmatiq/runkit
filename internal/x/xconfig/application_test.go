@@ -2,6 +2,7 @@ package xconfig_test
 
 import (
 	"runtime/debug"
+	"slices"
 	"testing"
 
 	"github.com/dogmatiq/dogma"
@@ -140,24 +141,49 @@ func TestFromApplication(t *testing.T) {
 		}
 	})
 
-	t.Run("it gives the kind of each message type that the application uses", func(t *testing.T) {
-		want := map[string]configpb.MessageKind{
-			commandA:  configpb.MessageKind_MESSAGE_KIND_COMMAND,
-			commandB:  configpb.MessageKind_MESSAGE_KIND_COMMAND,
-			eventA:    configpb.MessageKind_MESSAGE_KIND_EVENT,
-			eventB:    configpb.MessageKind_MESSAGE_KIND_EVENT,
-			deadlineA: configpb.MessageKind_MESSAGE_KIND_DEADLINE,
+	t.Run("it gives each message type that the application uses, once", func(t *testing.T) {
+		type description struct {
+			Name string
+			Kind configpb.MessageKind
 		}
 
-		got := app.GetMessages()
+		want := map[string]description{
+			commandA:  {"CommandStub[github.com/dogmatiq/enginekit/enginetest/stubs.TypeA]", configpb.MessageKind_MESSAGE_KIND_COMMAND},
+			commandB:  {"CommandStub[github.com/dogmatiq/enginekit/enginetest/stubs.TypeB]", configpb.MessageKind_MESSAGE_KIND_COMMAND},
+			eventA:    {"EventStub[github.com/dogmatiq/enginekit/enginetest/stubs.TypeA]", configpb.MessageKind_MESSAGE_KIND_EVENT},
+			eventB:    {"EventStub[github.com/dogmatiq/enginekit/enginetest/stubs.TypeB]", configpb.MessageKind_MESSAGE_KIND_EVENT},
+			deadlineA: {"DeadlineStub[github.com/dogmatiq/enginekit/enginetest/stubs.TypeA]", configpb.MessageKind_MESSAGE_KIND_DEADLINE},
+		}
+
+		got := app.GetMessageTypes()
 
 		if len(got) != len(want) {
-			t.Fatalf("unexpected messages: got %v, want %v", got, want)
+			t.Fatalf("unexpected message types: got %d, want %d", len(got), len(want))
 		}
 
-		for name, kind := range want {
-			if got[name] != kind {
-				t.Fatalf("unexpected kind of %s: got %s, want %s", name, got[name], kind)
+		ids := map[string]struct{}{}
+
+		for _, m := range got {
+			id := m.GetId().AsStd().String()
+			if _, ok := ids[id]; ok {
+				t.Fatalf("message type %s is listed twice", id)
+			}
+			ids[id] = struct{}{}
+
+			w, ok := want[m.GetQualifiedName()]
+			if !ok {
+				t.Fatalf("unexpected message type %q", m.GetQualifiedName())
+			}
+
+			if m.GetName() != w.Name || m.GetKind() != w.Kind {
+				t.Fatalf(
+					"unexpected %s: got name %q and kind %s, want name %q and kind %s",
+					m.GetQualifiedName(),
+					m.GetName(),
+					m.GetKind(),
+					w.Name,
+					w.Kind,
+				)
 			}
 		}
 	})
@@ -177,43 +203,50 @@ func TestFromApplication(t *testing.T) {
 		}
 	})
 
-	t.Run("it says whether each handler consumes and produces each message type", func(t *testing.T) {
-		type usage struct{ Consumed, Produced bool }
+	t.Run("it gives the routes of each handler", func(t *testing.T) {
+		qualifiedNames := map[string]string{}
+		for _, m := range app.GetMessageTypes() {
+			qualifiedNames[m.GetId().AsStd().String()] = m.GetQualifiedName()
+		}
 
-		want := map[string]map[string]usage{
+		want := map[string]map[configpb.RouteType][]string{
 			"<aggregate>": {
-				commandA: {Consumed: true},
-				eventA:   {Produced: true},
+				configpb.RouteType_ROUTE_TYPE_HANDLES_COMMAND: {commandA},
+				configpb.RouteType_ROUTE_TYPE_RECORDS_EVENT:   {eventA},
 			},
 			"<process>": {
-				eventA:   {Consumed: true},
-				commandB: {Produced: true},
-				deadlineA: {
-					Consumed: true,
-					Produced: true,
-				},
+				configpb.RouteType_ROUTE_TYPE_HANDLES_EVENT:      {eventA},
+				configpb.RouteType_ROUTE_TYPE_EXECUTES_COMMAND:   {commandB},
+				configpb.RouteType_ROUTE_TYPE_SCHEDULES_DEADLINE: {deadlineA},
 			},
 			"<integration>": {
-				commandB: {Consumed: true},
-				eventB:   {Produced: true},
+				configpb.RouteType_ROUTE_TYPE_HANDLES_COMMAND: {commandB},
+				configpb.RouteType_ROUTE_TYPE_RECORDS_EVENT:   {eventB},
 			},
 			"<projection>": {
-				eventA: {Consumed: true},
-				eventB: {Consumed: true},
+				configpb.RouteType_ROUTE_TYPE_HANDLES_EVENT: {eventA, eventB},
 			},
 		}
 
-		for name, usages := range want {
-			got := handlers[name].GetMessages()
+		for name, byType := range want {
+			got := map[configpb.RouteType][]string{}
 
-			if len(got) != len(usages) {
-				t.Fatalf("unexpected messages of %s: got %v, want %v", name, got, usages)
+			for _, r := range handlers[name].GetRoutes() {
+				qualified, ok := qualifiedNames[r.GetMessageTypeId().AsStd().String()]
+				if !ok {
+					t.Fatalf("%s has a route for a message type that the application doesn't list", name)
+				}
+
+				got[r.GetRouteType()] = append(got[r.GetRouteType()], qualified)
 			}
 
-			for messageName, u := range usages {
-				if got[messageName].GetIsConsumed() != u.Consumed ||
-					got[messageName].GetIsProduced() != u.Produced {
-					t.Fatalf("unexpected usage of %s by %s: got %v, want %v", messageName, name, got[messageName], u)
+			if len(got) != len(byType) {
+				t.Fatalf("unexpected routes of %s: got %v, want %v", name, got, byType)
+			}
+
+			for routeType, names := range byType {
+				if !sameSet(got[routeType], names) {
+					t.Fatalf("unexpected %s routes of %s: got %v, want %v", routeType, name, got[routeType], names)
 				}
 			}
 		}
@@ -262,4 +295,19 @@ func TestFromApplication_invalid(t *testing.T) {
 			t.Fatal("expected no configuration")
 		}
 	})
+}
+
+// sameSet returns true if a and b hold the same strings, in any order.
+func sameSet(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+
+	for _, s := range a {
+		if !slices.Contains(b, s) {
+			return false
+		}
+	}
+
+	return true
 }

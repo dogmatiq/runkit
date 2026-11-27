@@ -44,48 +44,62 @@ func TestSampleSet(t *testing.T) {
 		return newMeasurementOf(lengthName, bindingName)
 	}
 
-	// observeLength reports a length for the given subject.
-	observeLength := func(m *Measurement, subject string, watermark uint64) {
-		value := metricsgrpc.NewEventStreamLengthBuilder().
-			WithWatermark(watermark).
-			Build()
-
-		m.Observe([]byte(subject), value)
+	// observeLength reports a length for the event stream that the label names.
+	observeLength := func(m *Measurement, label string, watermark uint64) {
+		m.Report(
+			metricsgrpc.NewEventStreamLengthBuilder().
+				WithSubject(
+					metricsgrpc.NewEventStreamSubjectBuilder().
+						WithEventStreamId(uuidOf(label[0])).
+						Build(),
+				).
+				WithWatermark(watermark).
+				Build(),
+		)
 	}
 
-	// observeBindings reports a count of bindings for the given subject.
-	observeBindings := func(m *Measurement, subject string, count uint64) {
-		value := metricsgrpc.NewAggregateInstanceEventStreamBindingsBuilder().
-			WithCurrentCount(count).
-			Build()
-
-		m.Observe([]byte(subject), value)
+	// observeBindings reports a count of bindings for the event stream that the
+	// label names.
+	observeBindings := func(m *Measurement, label string, count uint64) {
+		m.Report(
+			metricsgrpc.NewAggregateInstanceEventStreamBindingsBuilder().
+				WithSubject(
+					metricsgrpc.NewHandlerEventStreamSubjectBuilder().
+						WithHandlerKey(uuidOf('h')).
+						WithEventStreamId(uuidOf(label[0])).
+						Build(),
+				).
+				WithCurrentCount(count).
+				Build(),
+		)
 	}
 
-	// samplesOf returns the samples among the given messages, by subject.
+	// samplesOf returns the samples that have a value among the given messages,
+	// by the label of the event stream.
 	samplesOf := func(
 		messages iter.Seq[*metricsgrpc.WatchMetricsResponse],
 	) map[string]*metricsgrpc.WatchMetricsResponse_Sample {
 		got := map[string]*metricsgrpc.WatchMetricsResponse_Sample{}
 
 		for m := range messages {
-			if s := m.GetSample(); s != nil {
-				got[string(s.GetSubject())] = s
+			if s := m.GetSample(); s != nil && hasValue(s) {
+				got[labelOf(s)] = s
 			}
 		}
 
 		return got
 	}
 
-	// tombstonesOf returns the tombstones among the given messages, by subject.
+	// tombstonesOf returns the tombstones among the given messages, by the label
+	// of the event stream. A tombstone is a sample with no value.
 	tombstonesOf := func(
 		messages iter.Seq[*metricsgrpc.WatchMetricsResponse],
-	) map[string]*metricsgrpc.WatchMetricsResponse_Tombstone {
-		got := map[string]*metricsgrpc.WatchMetricsResponse_Tombstone{}
+	) map[string]*metricsgrpc.WatchMetricsResponse_Sample {
+		got := map[string]*metricsgrpc.WatchMetricsResponse_Sample{}
 
 		for m := range messages {
-			if ts := m.GetTombstone(); ts != nil {
-				got[string(ts.GetSubject())] = ts
+			if s := m.GetSample(); s != nil && !hasValue(s) {
+				got[labelOf(s)] = s
 			}
 		}
 
@@ -293,17 +307,16 @@ func TestSampleSet(t *testing.T) {
 			next, _ := first.AfterMeasuring(newMeasurement())
 
 			got := tombstonesOf(next.ChangesSince(first))
-			names := ClusterManifest.Names()
 
 			if len(got) != 2 {
 				t.Fatalf("got %d tombstones, want 2", len(got))
 			}
 
-			if name := names[got["a"].GetMetricIndex()]; name != lengthName {
+			if name := metricNameOf(got["a"]); name != lengthName {
 				t.Fatalf("subject a: got metric %q, want %q", name, lengthName)
 			}
 
-			if name := names[got["b"].GetMetricIndex()]; name != bindingName {
+			if name := metricNameOf(got["b"]); name != bindingName {
 				t.Fatalf("subject b: got metric %q, want %q", name, bindingName)
 			}
 		})

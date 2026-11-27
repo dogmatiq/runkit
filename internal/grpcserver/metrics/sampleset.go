@@ -1,26 +1,14 @@
 package metrics
 
 import (
-	"bytes"
 	"encoding/binary"
 	"fmt"
 	"iter"
 	"time"
 
 	"github.com/dogmatiq/protobuf/metricsgrpc"
+	"google.golang.org/protobuf/proto"
 )
-
-// sampleKey identifies the metric and the subject of a sample. A sample
-// replaces the earlier samples that have the same key.
-type sampleKey struct {
-	MetricIndex uint32
-	Subject     string
-}
-
-// keyOf returns the key of a sample.
-func keyOf(s *metricsgrpc.WatchMetricsResponse_Sample) sampleKey {
-	return sampleKey{s.GetMetricIndex(), string(s.GetSubject())}
-}
 
 // SampleSet holds the samples of the latest measurement that changed anything,
 // one for each metric and subject.
@@ -30,21 +18,21 @@ func keyOf(s *metricsgrpc.WatchMetricsResponse_Sample) sampleKey {
 // sample set stays the same after that, so any number of readers can hold the
 // same one.
 type SampleSet struct {
-	samples  map[sampleKey]*metricsgrpc.WatchMetricsResponse_Sample
+	samples  map[metricSubject]*metricsgrpc.WatchMetricsResponse_Sample
 	revision uint64
 }
 
 // ChangesSince returns, in any order, the messages that bring a reader of the
-// earlier sample set up to date. It returns a Sample for each sample that is
-// new or replaces one, and a [metricsgrpc.WatchMetricsResponse_Tombstone] for
-// each sample that the earlier sample set has and this sample set leaves out.
-// Every Tombstone has the revision of this sample set.
+// earlier sample set up to date. It returns a sample for each sample that is new
+// or replaces one, and a tombstone for each sample that the earlier sample set
+// has and this sample set leaves out. A tombstone is a sample with the same
+// subject and no value, and it has the revision of this sample set.
 func (s SampleSet) ChangesSince(
 	earlier SampleSet,
 ) iter.Seq[*metricsgrpc.WatchMetricsResponse] {
 	return func(yield func(*metricsgrpc.WatchMetricsResponse) bool) {
-		for key, sample := range s.samples {
-			if earlier.samples[key] != sample {
+		for ms, sample := range s.samples {
+			if earlier.samples[ms] != sample {
 				if !yield(
 					metricsgrpc.NewWatchMetricsResponseBuilder().
 						WithSample(sample).
@@ -55,16 +43,15 @@ func (s SampleSet) ChangesSince(
 			}
 		}
 
-		for key, sample := range earlier.samples {
-			if _, ok := s.samples[key]; !ok {
+		for ms, sample := range earlier.samples {
+			if _, ok := s.samples[ms]; !ok {
 				if !yield(
 					metricsgrpc.NewWatchMetricsResponseBuilder().
-						WithTombstone(
-							metricsgrpc.NewWatchMetricsResponse_TombstoneBuilder().
-								WithMetricIndex(sample.GetMetricIndex()).
-								WithSubject(sample.GetSubject()).
-								WithRevision(encodeRevision(s.revision)).
-								Build(),
+						WithSample(
+							sampleOf(
+								tombstoneOf(metricOf(sample)),
+								encodeRevision(s.revision),
+							),
 						).
 						Build(),
 				) {
@@ -79,10 +66,10 @@ func (s SampleSet) ChangesSince(
 // result has exactly the measurement's samples, so it drops any sample of the
 // sample set that the measurement lacks.
 //
-// The samples that differ from the sample set's get a revision, which is the
-// current time, raised above the sample set's revision if needed. The result
-// takes ownership of them. If a sample has the value of the sample set's sample
-// for the same metric and subject, the result keeps the sample set's sample.
+// The metrics that differ from the sample set's get a revision, which is the
+// current time, raised above the sample set's revision if needed. If a metric
+// equals the sample set's metric of the same subject, the result keeps the
+// sample set's sample.
 //
 // The second result is true if the result differs from the sample set. If it is
 // false, the first result is the sample set itself.
@@ -91,24 +78,21 @@ func (s SampleSet) AfterMeasuring(m *Measurement) (SampleSet, bool) {
 	encoded := encodeRevision(revision)
 
 	next := make(
-		map[sampleKey]*metricsgrpc.WatchMetricsResponse_Sample,
-		len(m.samples),
+		map[metricSubject]*metricsgrpc.WatchMetricsResponse_Sample,
+		len(m.metrics),
 	)
 
-	// The measurement has no two samples of one metric and subject, so equal
-	// counts and no new or replaced sample mean the same samples.
-	changed := len(m.samples) != len(s.samples)
+	// The measurement has no two metrics of one subject, so equal counts and no
+	// new or replaced sample mean the same samples.
+	changed := len(m.metrics) != len(s.samples)
 
-	for _, sample := range m.samples {
-		key := keyOf(sample)
-
-		if old, ok := s.samples[key]; ok && bytes.Equal(old.GetValue(), sample.GetValue()) {
-			next[key] = old
+	for ms, metric := range m.metrics {
+		if old, ok := s.samples[ms]; ok && proto.Equal(metricOf(old), metric) {
+			next[ms] = old
 			continue
 		}
 
-		sample.SetRevision(encoded)
-		next[key] = sample
+		next[ms] = sampleOf(metric, encoded)
 		changed = true
 	}
 
@@ -127,7 +111,7 @@ func (s SampleSet) AfterMeasuring(m *Measurement) (SampleSet, bool) {
 // [SampleSet.ChangesSince].
 //
 // The revision of the result is the highest revision among the given sample
-// sets. When a merge lacks any sample of the merge before it, the Tombstone for
+// sets. When a merge lacks any sample of the merge before it, the tombstone for
 // the sample has a revision above the sample's.
 //
 // It panics if two sample sets have a sample of the same metric and subject.
@@ -140,21 +124,21 @@ func Merge(sampleSets ...SampleSet) SampleSet {
 	}
 
 	merged.samples = make(
-		map[sampleKey]*metricsgrpc.WatchMetricsResponse_Sample,
+		map[metricSubject]*metricsgrpc.WatchMetricsResponse_Sample,
 		count,
 	)
 
 	for _, s := range sampleSets {
-		for key, sample := range s.samples {
-			if _, ok := merged.samples[key]; ok {
+		for ms, sample := range s.samples {
+			if _, ok := merged.samples[ms]; ok {
 				panic(fmt.Sprintf(
-					"two sample sets have a sample of metric %d and subject %x",
-					key.MetricIndex,
-					key.Subject,
+					"two sample sets have a sample of %s and subject %x",
+					ms.Metric,
+					ms.Subject,
 				))
 			}
 
-			merged.samples[key] = sample
+			merged.samples[ms] = sample
 		}
 
 		merged.revision = max(merged.revision, s.revision)

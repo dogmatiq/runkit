@@ -11,8 +11,7 @@ import (
 )
 
 // EventStreamLengths returns the group that reports the
-// [metricsgrpc.EventStreamLength] metric for each event stream. The subject of
-// each report is the stream's ID.
+// [metricsgrpc.EventStreamLength] metric for each event stream.
 func EventStreamLengths(q xsql.Querier) Group {
 	return NewGroup(
 		ClusterManifest,
@@ -50,10 +49,13 @@ func measureEventStreamLengths(
 			return fmt.Errorf("unable to scan event stream: %w", err)
 		}
 
-		m.Observe(
-			id[:],
+		m.Report(
 			metricsgrpc.NewEventStreamLengthBuilder().
-				WithEventStreamId(uuidpb.FromStd(id)).
+				WithSubject(
+					metricsgrpc.NewEventStreamSubjectBuilder().
+						WithEventStreamId(uuidpb.FromStd(id)).
+						Build(),
+				).
 				WithWatermark(length).
 				Build(),
 		)

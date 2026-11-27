@@ -2,7 +2,6 @@ package metrics_test
 
 import (
 	"context"
-	"slices"
 	"testing"
 	"uuid"
 
@@ -68,50 +67,33 @@ func TestProcessInstanceQueueBindings(t *testing.T) {
 		}
 
 		bound := func(h, q uuid.UUID, count uint64) proto.Message {
+			subject := metricsgrpc.NewHandlerQueueSubjectBuilder().
+				WithHandlerKey(uuidpb.FromStd(h))
+
+			// The instances that are bound to no queue have a subject with no
+			// queue.
+			if q != uuid.Nil() {
+				subject.WithQueueId(uuidpb.FromStd(q))
+			}
+
 			return metricsgrpc.NewProcessInstanceQueueBindingsBuilder().
-				WithHandlerKey(uuidpb.FromStd(h)).
-				WithQueueId(uuidpb.FromStd(q)).
+				WithSubject(subject.Build()).
 				WithCurrentCount(count).
 				Build()
-		}
-
-		want := map[string]proto.Message{
-			string(slices.Concat(handler[:], queueA[:])): bound(handler, queueA, 3),
-			string(slices.Concat(handler[:], queueB[:])): bound(handler, queueB, 1),
-			string(handler[:]): metricsgrpc.NewProcessInstanceQueueBindingsBuilder().
-				WithHandlerKey(uuidpb.FromStd(handler)).
-				WithCurrentCount(2).
-				Build(),
-			string(slices.Concat(other[:], queueA[:])): bound(other, queueA, 1),
 		}
 
 		var zero SampleSet
 
 		next, _ := zero.AfterMeasuring(measurement)
-		count := 0
 
-		for message := range next.ChangesSince(zero) {
-			sample := message.GetSample()
-			count++
-
-			var got metricsgrpc.ProcessInstanceQueueBindings
-			if err := proto.Unmarshal(sample.GetValue(), &got); err != nil {
-				t.Fatal(err)
-			}
-
-			if !proto.Equal(&got, want[string(sample.GetSubject())]) {
-				t.Fatalf(
-					"subject %x: got %v, want %v",
-					sample.GetSubject(),
-					&got,
-					want[string(sample.GetSubject())],
-				)
-			}
-		}
-
-		if count != len(want) {
-			t.Fatalf("got %d samples, want %d", count, len(want))
-		}
+		expectMetrics(
+			t,
+			next,
+			bound(handler, queueA, 3),
+			bound(handler, queueB, 1),
+			bound(handler, uuid.Nil(), 2),
+			bound(other, queueA, 1),
+		)
 	})
 
 	t.Run("it reports nothing when there are no process instances in progress", func(t *testing.T) {

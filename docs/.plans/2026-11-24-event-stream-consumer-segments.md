@@ -2,9 +2,8 @@
 
 ## Where the work stands
 
-Planned, and the plan was approved in planning. The first three tasks are done,
-as one commit each on the branch `event-stream-consumer-segments`. The fourth task, the
-changelog entry, is written and awaits review. The doc comment on
+Done. All four tasks are committed, one commit each, on the branch
+`event-stream-consumer-segments`, which was made from `main`. The doc comment on
 `EventStreamConsumerService` was fixed in the commits for the calls.
 
 ## Context
@@ -122,7 +121,7 @@ Work one task at a time, with a review after each.
   existing `largeEventsRecordedTogetherAreSplit` test is the pattern for a
   segment cut short by `MaxSegmentBytes`.
 
-### 4. Document — [x] written, awaiting review
+### 4. Document — [x] 4174d2b
 
 - Fix the doc comment on `EventStreamConsumerService`, which says that the two
   methods are unimplemented, and describe the limits of `ReadEventSegment`.

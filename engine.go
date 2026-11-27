@@ -406,10 +406,7 @@ func (e *Engine) Run(ctx context.Context) error {
 				MaxSegmentBytes: eventStreamMaxSegmentBytes,
 			},
 			MetricsAPI: &grpcserver.MetricsService{
-				ClusterGroups: metrics.ClusterGroups(
-					e.db,
-					commandHandlerKeys(e.queueRouter.CommandHandlers),
-				),
+				ClusterGroups:       metrics.ClusterGroups(e.db),
 				NodeID:              e.nodeID,
 				ClusterID:           e.clusterID,
 				Application:         e.appConfigPB,

@@ -34,7 +34,12 @@ func TestGroup(t *testing.T) {
 			group := NewGroup(
 				ClusterManifest,
 				func(_ context.Context, m *Measurement) error {
-					m.Observe([]byte("a"), new(metricsgrpc.EventStreamLength))
+					m.Report(
+						metricsgrpc.NewEventStreamLengthBuilder().
+							WithSubject(subjectOf(1)).
+							WithWatermark(10).
+							Build(),
+					)
 					return nil
 				},
 				lengthName,
@@ -49,7 +54,7 @@ func TestGroup(t *testing.T) {
 
 			count := 0
 			for message := range next.ChangesSince(zero) {
-				if string(message.GetSample().GetSubject()) != "a" {
+				if !message.GetSample().HasEventStreamLength() {
 					t.Fatalf("unexpected sample: %v", message)
 				}
 
@@ -106,7 +111,17 @@ func TestGroup(t *testing.T) {
 				ClusterManifest,
 				func(_ context.Context, m *Measurement) error {
 					xtesting.ExpectPanic(t, func() {
-						m.Observe(nil, new(metricsgrpc.AggregateInstanceEventStreamBindings))
+						m.Report(
+							metricsgrpc.NewAggregateInstanceEventStreamBindingsBuilder().
+								WithSubject(
+									metricsgrpc.NewHandlerEventStreamSubjectBuilder().
+										WithHandlerKey(uuidOf(1)).
+										WithEventStreamId(uuidOf(2)).
+										Build(),
+								).
+								WithCurrentCount(1).
+								Build(),
+						)
 					})
 
 					return nil
