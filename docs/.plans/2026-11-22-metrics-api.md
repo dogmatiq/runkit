@@ -269,7 +269,7 @@ are already bound, and one builds the index concurrently. The changelog entry
 for the schema change says that the upgrade takes longer the more instances
 there are.
 
-### [ ] Replace the aggregate counter table with an index
+### [x] Replace the aggregate counter table with an index
 
 Remove the table `aggregate_stream_binding_counts` from
 [internal/schema/internal/current/20-aggregate.sql](../../internal/schema/internal/current/20-aggregate.sql),

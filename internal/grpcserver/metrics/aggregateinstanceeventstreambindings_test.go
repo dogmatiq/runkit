@@ -2,6 +2,7 @@ package metrics_test
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"uuid"
 
@@ -34,19 +35,33 @@ func TestAggregateInstanceEventStreamBindings(t *testing.T) {
 			{handler, streamB, 1},
 			{other, streamA, 2},
 		} {
-			if _, err := db.ExecContext(
-				t.Context(),
-				`INSERT INTO runkit.aggregate_stream_binding_counts (
-					handler_key,
-					stream_id,
-					instances
-				) VALUES ($1, $2, $3)`,
-				xsql.UUID(row.Handler),
-				xsql.UUID(row.Stream),
-				row.Instances,
-			); err != nil {
-				t.Fatal(err)
+			for i := range row.Instances {
+				if _, err := db.ExecContext(
+					t.Context(),
+					`INSERT INTO runkit.aggregate_instances (
+						handler_key,
+						instance_id,
+						stream_id
+					) VALUES ($1, $2, $3)`,
+					xsql.UUID(row.Handler),
+					fmt.Sprintf("<instance-%s-%d>", row.Stream, i),
+					xsql.UUID(row.Stream),
+				); err != nil {
+					t.Fatal(err)
+				}
 			}
+		}
+
+		// An instance that is bound to no stream is not counted.
+		if _, err := db.ExecContext(
+			t.Context(),
+			`INSERT INTO runkit.aggregate_instances (
+				handler_key,
+				instance_id
+			) VALUES ($1, '<unbound>')`,
+			xsql.UUID(handler),
+		); err != nil {
+			t.Fatal(err)
 		}
 
 		measurement, err := AggregateInstanceEventStreamBindings(db).Measure(t.Context())

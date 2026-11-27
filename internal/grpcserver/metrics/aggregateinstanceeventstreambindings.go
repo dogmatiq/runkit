@@ -33,8 +33,10 @@ func measureAggregateInstanceEventStreamBindings(
 		`SELECT
 			handler_key,
 			stream_id,
-			instances
-		FROM runkit.aggregate_stream_binding_counts`,
+			COUNT(*)
+		FROM runkit.aggregate_instances
+		WHERE stream_id IS NOT NULL
+		GROUP BY handler_key, stream_id`,
 	)
 	if err != nil {
 		return fmt.Errorf("unable to query aggregate instance bindings: %w", err)
