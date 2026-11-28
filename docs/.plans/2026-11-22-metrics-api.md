@@ -3,11 +3,11 @@
 ## Where the work stands
 
 The protobuf bump, the cluster ID, the move of the event-stream service, the
-schema changes for the bindings, the service with its two calls, and the fifteen
-metrics of the cluster call are done. The branch is `metrics-api`. The protobuf
-release is v0.12.0, which has the two calls `WatchNodeMetrics` and
-`WatchClusterMetrics`. The next task adds the running totals, which are the
-first metrics of the node call.
+schema changes for the bindings, the service with its two calls, and the three
+metrics of the cluster call that need no queue are done. The branch is
+`metrics-api`, and the protobuf release is v0.13.0. The next task moves the
+measuring out of the `MetricsAPI` code into `internal/instrumentation`, so that
+the running totals and the other node metrics can be built on it.
 
 ## Context
 
@@ -114,6 +114,17 @@ What the code shows today:
   database that is bound to a different application key. `runkit.identity`
   exists only in the unreleased v2.0.0 schema, so the change goes into the
   v2.0.0 migration and needs no new schema version. #153 uses the same ID.
+- **Parallel workers are off for the metrics queries.** The duty cycle paces
+  each group by the elapsed time of its measurement, because PostgreSQL doesn't
+  return a query's processor time to its client. A group that queries the
+  database, made with `NewDatabaseGroup`, runs each measurement in a read-only
+  transaction that sets `max_parallel_workers_per_gather` to 0 with `SET LOCAL`,
+  so that the elapsed time is never less than the processor time. On a scratch
+  database with a million queued messages, the counts of `QueuedMessages` took
+  140 to 185 ms with workers off, and one `GROUP BY` with `FILTER` took 136 to
+  139 ms with 600-byte envelopes and 250 to 520 ms with 2 KB envelopes, because
+  it reads every envelope. That is why the group uses one count for each state,
+  each with its own index.
 - **One collector for each call, not for each client.** The cluster call and the
   node call each have a `Collector`, which measures the engine only while at
   least one client is watching, and publishes the latest samples to every
@@ -316,17 +327,98 @@ handler's key followed by the stream's ID. The `event_streams` table holds only
 the application's own streams, because a checkpoint can name a remote stream
 that the table doesn't hold, so remote streams are excluded.
 
-### [x] Report the gauges of queues and handlers for commands and deadlines ([68ece0e], [8580e9e])
+### [ ] Report the gauges of queues and handlers for commands and deadlines
 
-The pending, due and failing counts for each queue and each handler are the
-group `QueuedMessages`, and the count of in-progress process instances for each
-handler and queue is the group `ProcessInstanceQueueBindings`. Both are in the
-cluster call. "Due" uses the Go clock, as delivery does. One statement reads the
-indexes of the queue table, and another reads the index of the in-progress
-process instances. Every group runs under the duty cycle, which bounds how much
-time it spends measuring, so the bindings need no interval of their own.
-Measuring the cost of the queries on a large engine is part of the verification
-task.
+The version for protocol v0.12.0 was [68ece0e] and [8580e9e], and protocol
+v0.13.0 removed its metrics. A version for v0.13.0 is shelved on the branch
+`wip/metrics-api-queued-messages-v0.13`, and is rebuilt on the measuring in
+`internal/instrumentation`, after the task that moves it there.
+
+
+The scheduled, ready and failing counts for each queue, and for each handler and
+message type, are the group `QueuedMessages`, and the count of in-progress
+process instances for each handler and queue is the group
+`ProcessInstanceQueueBindings`. Both are in the cluster call. A message is
+failing if it has failed at least once. A deadline that isn't failing is
+scheduled if its scheduled time is after the time of the measurement, by the Go
+clock, as delivery uses it. Every other message is ready, including one that the
+engine delays for its own reasons, so the group never reads `next_attempt_at`.
+
+A command's handler isn't in its row, so the group maps each command type to
+the handler that handles it. A message that the application has no handler for
+counts toward its queue only, so that a metric for those messages can be added
+later without changing the others. One statement counts all the messages, the failing
+messages and the scheduled deadlines of each queue, type and handler key, from
+one snapshot, and each count has an index that holds every column it needs. The
+index `metrics_queued_messages_scheduled_by_queue` covers the deadlines that
+haven't failed, and exists only for this count. An index that exists only for the
+metrics has a name that starts with `metrics_`. Every group runs under the duty
+cycle, which bounds how much time it spends measuring, so the groups need no
+interval of their own. Measuring the cost of the queries on a large engine is
+part of the verification task.
+
+### [ ] Move the measuring into `internal/instrumentation`
+
+The measuring becomes independent of `MetricsAPI`, so that OpenTelemetry
+([#120][otel]) can use the same values later without measuring them again.
+
+How the parts fit together, once the task is done:
+
+```text
+           components (deliveries, consumers)           database
+                  │ record a total, register state           │
+                  ▼                                          ▼
+ ┌──────────────── internal/instrumentation ───────────────────────────┐
+ │  counters, keyed by handler and message type   counting functions   │
+ │  each consumer's position and failing streak   (EventStreamLengths…)│
+ │                                                                     │
+ │  collector: runs the database counts on the duty cycle while some   │
+ │  transport has acquired them, and publishes in-memory values when   │
+ │  they change. It publishes the engine's own values, no protobuf.    │
+ └───────────────┬───────────────────────────────────┬─────────────────┘
+                 │                                   │
+     MetricsAPI (internal/grpcserver)      OpenTelemetry (#120, later)
+     groups map values to samples          counters recorded in the same call
+     SampleSet: revisions, tombstones      observable gauges read the latest
+     each call sends what changed          published values
+```
+
+OpenTelemetry is its own branch, after this task. For metrics, the components
+know nothing of OpenTelemetry: they call `internal/instrumentation`. Whether the
+same holds for traces is decided with [#120][otel].
+
+- **`internal/instrumentation` measures, and knows nothing of protobuf or
+  gRPC.** It holds the functions that count what the database keeps, such as the
+  queued messages, which take an `xsql.Querier` and return the engine's own
+  values. It also holds the collector, which runs each measurement while at least
+  one transport has acquired it, and publishes each new value.
+- **A database measurement runs on the duty cycle**, in a read-only transaction
+  with parallel workers off, which begins on the first query, so a measurement
+  that reads only memory never takes a connection.
+- **An in-memory value is published when it changes.** A component records the
+  change in `internal/instrumentation`, which signals without blocking. The first
+  change after a quiet period is published at once, and later changes are merged
+  into at most one publication per `MinInterval`. A component that stops removes
+  its values, so their subjects become tombstones.
+- **A running total is recorded in one call** in `internal/instrumentation`,
+  which increments the counter that `WatchNodeMetrics` reads, and which will also
+  record the OpenTelemetry counter.
+- **The two scopes are separate measurements.** The cluster call needs the whole
+  cluster, measured while a client watches it. The node call and OpenTelemetry
+  need the node's own share. Each runs at most once at a time, whatever needs it.
+- **`MetricsAPI` keeps only the mapping.** Each group turns the latest value of a
+  measurement into samples. A group declares each metric that it reports in its
+  setup, with a generic method that returns the typed function that reports the
+  metric, so the list of supported metrics comes from the declarations, and no
+  manifest is kept by hand. The `SampleSet`, revisions and tombstones stay.
+- **The service builds its own groups**, from the database and the protobuf form
+  of the application, which also gives the handler keys and routes that the
+  groups need. The engine passes no groups.
+- **`MetricsAPI` isn't driven by OpenTelemetry.** The cluster call and the
+  metrics for each queue have no OpenTelemetry instrument, OpenTelemetry's
+  in-process reader is pull only, and `MetricsAPI` must work without it.
+
+The names in the new layer are chosen before any code is written.
 
 ### [ ] Add counters, the running totals
 
@@ -370,7 +462,9 @@ The supported set, each omission, and each protocol gap. The omissions are
 the four compaction totals, which
 [dogmatiq/protobuf#51][protobuf-compactions] proposes to remove. A protocol gap
 is the count by message type, which [dogmatiq/protobuf#50][protobuf-by-type]
-asks for.
+asks for. Another is the queued messages that the application has no handler
+for, which count toward their queue only, and which
+[dogmatiq/protobuf#55][protobuf-orphaned] proposes a metric for.
 
 Also update the `WithListenAddress` doc comment, which must say that metrics are
 served to any client that can connect, as events are; the README; and
@@ -428,5 +522,7 @@ tests for the xtesting helpers themselves.
 [d85d5e5]: https://github.com/dogmatiq/runkit/commit/d85d5e5
 [dfad5e3]: https://github.com/dogmatiq/runkit/commit/dfad5e3
 [protobuf-by-type]: https://github.com/dogmatiq/protobuf/issues/50
+[protobuf-orphaned]: https://github.com/dogmatiq/protobuf/issues/55
 [protobuf-compactions]: https://github.com/dogmatiq/protobuf/issues/51
 [protobuf-issue]: https://github.com/dogmatiq/protobuf/issues/49
+[otel]: https://github.com/dogmatiq/runkit/issues/120

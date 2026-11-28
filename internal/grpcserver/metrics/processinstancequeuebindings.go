@@ -2,18 +2,17 @@ package metrics
 
 import (
 	"context"
-	"fmt"
-	"uuid"
 
 	"github.com/dogmatiq/protobuf/metricsgrpc"
 	"github.com/dogmatiq/protobuf/uuidpb"
+	"github.com/dogmatiq/runkit/internal/instrumentation"
 	"github.com/dogmatiq/runkit/internal/x/xsql"
 )
 
 // ProcessInstanceQueueBindings returns the [Group] that reports the
 // [metricsgrpc.ProcessInstanceQueueBindings] metric for each pair of process
-// handler and queue. The subject of a report for the instances that are bound to
-// no queue has no queue.
+// handler and queue. The subject of a report for the instances that aren't
+// bound to a queue leaves out the queue's ID.
 func ProcessInstanceQueueBindings(q xsql.Querier) Group {
 	return NewGroup(
 		ClusterManifest,
@@ -29,43 +28,19 @@ func measureProcessInstanceQueueBindings(
 	q xsql.Querier,
 	m *Measurement,
 ) error {
-	rows, err := q.QueryContext(
-		ctx,
-		`SELECT
-			handler_key,
-			deadline_queue_id,
-			COUNT(*)
-		FROM runkit.process_instances
-		WHERE NOT ended
-		GROUP BY handler_key, deadline_queue_id`,
-	)
+	bindings, err := instrumentation.ProcessInstanceBindings(ctx, q)
 	if err != nil {
-		return fmt.Errorf("unable to query process instance bindings: %w", err)
+		return err
 	}
-	defer rows.Close()
 
-	for rows.Next() {
-		var (
-			handlerKey uuid.UUID
-			queueID    uuid.UUID
-			instances  uint64
-		)
-
-		if err := rows.Scan(
-			xsql.UUID(&handlerKey),
-			xsql.UUID(&queueID),
-			&instances,
-		); err != nil {
-			return fmt.Errorf("unable to scan process instance bindings: %w", err)
-		}
-
+	for binding, instances := range bindings {
 		subject := metricsgrpc.NewHandlerQueueSubjectBuilder().
-			WithHandlerKey(uuidpb.FromStd(handlerKey))
+			WithHandlerKey(uuidpb.FromStd(binding.HandlerKey))
 
-		// An instance that is bound to no queue has a NULL queue ID, which is
-		// scanned as the nil UUID.
-		if queueID != uuid.Nil() {
-			subject.WithQueueId(uuidpb.FromStd(queueID))
+		// The subject of the instances that aren't bound to a queue leaves out
+		// the queue's ID.
+		if id, ok := binding.QueueID.TryGet(); ok {
+			subject.WithQueueId(uuidpb.FromStd(id))
 		}
 
 		m.Report(
@@ -74,10 +49,6 @@ func measureProcessInstanceQueueBindings(
 				WithCurrentCount(instances).
 				Build(),
 		)
-	}
-
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("unable to iterate process instance bindings: %w", err)
 	}
 
 	return nil

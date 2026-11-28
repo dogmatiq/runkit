@@ -2,11 +2,10 @@ package metrics
 
 import (
 	"context"
-	"fmt"
-	"uuid"
 
 	"github.com/dogmatiq/protobuf/metricsgrpc"
 	"github.com/dogmatiq/protobuf/uuidpb"
+	"github.com/dogmatiq/runkit/internal/instrumentation"
 	"github.com/dogmatiq/runkit/internal/x/xsql"
 )
 
@@ -27,28 +26,12 @@ func measureEventStreamLengths(
 	q xsql.Querier,
 	m *Measurement,
 ) error {
-	rows, err := q.QueryContext(
-		ctx,
-		`SELECT
-			id,
-			next_offset
-		FROM runkit.event_streams`,
-	)
+	lengths, err := instrumentation.EventStreamLengths(ctx, q)
 	if err != nil {
-		return fmt.Errorf("unable to query event streams: %w", err)
+		return err
 	}
-	defer rows.Close()
 
-	for rows.Next() {
-		var (
-			id     uuid.UUID
-			length uint64
-		)
-
-		if err := rows.Scan(xsql.UUID(&id), &length); err != nil {
-			return fmt.Errorf("unable to scan event stream: %w", err)
-		}
-
+	for id, length := range lengths {
 		m.Report(
 			metricsgrpc.NewEventStreamLengthBuilder().
 				WithSubject(
@@ -59,10 +42,6 @@ func measureEventStreamLengths(
 				WithWatermark(length).
 				Build(),
 		)
-	}
-
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("unable to iterate event streams: %w", err)
 	}
 
 	return nil
