@@ -17,6 +17,9 @@ The **target** is the schema version required by a runkit version:
 3. Choose a new schema version according to the rules below, and set
    `TargetVersion` to it.
 
+Start the name of an index with `metrics_` if it exists only to report a
+metric, so that it's clear which indexes the engine's work doesn't need.
+
 To change the `runkit.schema_version` table, change [`bootstrap.sql`], not a
 migration. Use statements that work on a table that already exists. For
 example, use `ADD COLUMN IF NOT EXISTS`.

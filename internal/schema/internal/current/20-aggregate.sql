@@ -21,13 +21,13 @@ CREATE TABLE IF NOT EXISTS runkit.aggregate_instances (
 );
 
 --------------------------------------------------------------------------------
--- The "aggregate_instances_by_stream" index covers only the instances that are
--- bound to an event stream.
+-- The "metrics_aggregate_instances_by_stream" index covers only the instances
+-- that are bound to an event stream.
 --
 -- It exists only to report the AggregateInstanceEventStreamBindings metric,
 -- which counts the instances of each aggregate handler that are bound to each
--- event stream. The count reads the index alone, and the database keeps the
--- index in step with the instances.
+-- event stream, so its name starts with "metrics_". The count reads the index
+-- alone, and the database keeps the index in step with the instances.
 --
 -- CREATE INDEX locks its table even when the index already exists, and the
 -- engine's transactions lock tables in both orders, so locking this table could
@@ -36,8 +36,8 @@ CREATE TABLE IF NOT EXISTS runkit.aggregate_instances (
 --------------------------------------------------------------------------------
 DO $$
 BEGIN
-    IF to_regclass('runkit.aggregate_instances_by_stream') IS NULL THEN
-        CREATE INDEX aggregate_instances_by_stream
+    IF to_regclass('runkit.metrics_aggregate_instances_by_stream') IS NULL THEN
+        CREATE INDEX metrics_aggregate_instances_by_stream
         ON runkit.aggregate_instances (handler_key, stream_id)
         WHERE stream_id IS NOT NULL;
     END IF;

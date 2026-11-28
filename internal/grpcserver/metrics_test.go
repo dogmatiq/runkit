@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"errors"
 	"slices"
 	"testing"
 	"time"
 	"uuid"
 
 	"github.com/dogmatiq/dogma"
+	"github.com/dogmatiq/enginekit/config"
 	"github.com/dogmatiq/enginekit/enginetest/stubs"
 	"github.com/dogmatiq/protobuf/configpb"
 	"github.com/dogmatiq/protobuf/metricsgrpc"
@@ -45,7 +47,7 @@ func TestMetricsService(t *testing.T) {
 		server := &Server{
 			ListenAddress: ":0",
 			MetricsAPI: &MetricsService{
-				ClusterGroups:       metrics.ClusterGroups(db),
+				ClusterGroups:       metrics.ClusterGroups(db, &config.Application{}),
 				NodeID:              nodeID,
 				ClusterID:           clusterID,
 				Application:         application,
@@ -337,6 +339,73 @@ func TestMetricsService_aggregateInstanceEventStreamBindings(t *testing.T) {
 	)
 }
 
+func TestMetricsService_queuedCommands(t *testing.T) {
+	xtesting.RunEngines(
+		t,
+		func(t testing.TB, cluster *xtesting.Cluster, db *sql.DB) {
+			client, ctx := newMetricsClient(t, cluster)
+			responses := watchClusterMetrics(t, ctx, client)
+
+			app := responses.receive().GetPreamble().GetApplication()
+
+			subject := metricsgrpc.NewHandlerMessageTypeSubjectBuilder().
+				WithHandlerKey(app.GetHandlers()[0].GetIdentity().GetKey()).
+				WithMessageTypeId(app.GetMessageTypes()[0].GetId()).
+				Build()
+
+			// The handler fails every command, so the command stays in its
+			// queue. Once it has had a failed attempt, it is failing and no
+			// longer ready.
+			xtesting.ExecuteCommand(t, cluster, stubs.CommandA1)
+
+			var (
+				ready    uint64
+				hasReady bool
+				failing  uint64
+			)
+
+			for !hasReady || ready != 0 || failing != 1 {
+				sample := responses.receive().GetSample()
+				if sample == nil {
+					continue
+				}
+
+				if m, ok := sample.TryGetHandlerCommandsReady(); ok && proto.Equal(m.GetSubject(), subject) {
+					ready, hasReady = m.GetCurrentCount(), m.HasCurrentCount()
+				}
+
+				if m, ok := sample.TryGetHandlerCommandsFailing(); ok && proto.Equal(m.GetSubject(), subject) {
+					failing = m.GetCurrentCount()
+				}
+			}
+		},
+		failingHandlerApp(),
+	)
+}
+
+// failingHandlerApp returns a handler route for an integration that fails every
+// command that it handles. It handles one type of command, which is the only
+// message type of the application.
+func failingHandlerApp() dogma.HandlerRoute {
+	return dogma.ViaIntegration(
+		&stubs.IntegrationMessageHandlerStub{
+			ConfigureFunc: func(c dogma.IntegrationConfigurer) {
+				c.Identity("<failing>", "7d3a1c52-4b8e-4f60-9a2d-6e1b0c8f5a74")
+				c.Routes(
+					dogma.HandlesCommand[*stubs.CommandStub[stubs.TypeA]](),
+				)
+			},
+			HandleCommandFunc: func(
+				context.Context,
+				dogma.IntegrationCommandScope,
+				dogma.Command,
+			) error {
+				return errors.New("<failure>")
+			},
+		},
+	)
+}
+
 // clusterMetricNames returns the full names of the messages of the metrics that
 // WatchClusterMetrics reports, sorted.
 func clusterMetricNames() []string {
@@ -345,7 +414,17 @@ func clusterMetricNames() []string {
 	return []string{
 		prefix + "AggregateInstanceEventStreamBindings",
 		prefix + "EventStreamLength",
+		prefix + "HandlerCommandsFailing",
+		prefix + "HandlerCommandsReady",
+		prefix + "HandlerDeadlinesFailing",
+		prefix + "HandlerDeadlinesReady",
+		prefix + "HandlerDeadlinesScheduled",
 		prefix + "ProcessInstanceQueueBindings",
+		prefix + "QueueCommandsFailing",
+		prefix + "QueueCommandsReady",
+		prefix + "QueueDeadlinesFailing",
+		prefix + "QueueDeadlinesReady",
+		prefix + "QueueDeadlinesScheduled",
 	}
 }
 

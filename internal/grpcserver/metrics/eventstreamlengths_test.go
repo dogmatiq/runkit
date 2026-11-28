@@ -67,7 +67,7 @@ func TestEventStreamLengths(t *testing.T) {
 		}
 	})
 
-	t.Run("it returns an error if the query fails", func(t *testing.T) {
+	t.Run("it returns an error if the database fails", func(t *testing.T) {
 		db := xtesting.NewDatabase(t)
 
 		ctx, cancel := context.WithCancel(t.Context())

@@ -41,13 +41,14 @@ CREATE TABLE IF NOT EXISTS runkit.process_instances (
 );
 
 --------------------------------------------------------------------------------
--- The "process_instances_by_deadline_queue" index covers only the instances that
--- have not ended.
+-- The "metrics_process_instances_by_deadline_queue" index covers only the
+-- instances that have not ended.
 --
 -- It exists only to report the ProcessInstanceQueueBindings metric, which
--- counts the in-progress instances of a handler for each queue. The count
--- reads the index alone, so its cost follows the number of in-progress
--- instances and not the number of ended ones, which are never deleted.
+-- counts the in-progress instances of a handler for each queue, so its name
+-- starts with "metrics_". The count reads the index alone, so its cost follows
+-- the number of in-progress instances and not the number of ended ones, which
+-- are never deleted.
 --
 -- CREATE INDEX locks its table even when the index already exists, and the
 -- engine's transactions lock "process_instances" and "queued_messages" in both
@@ -56,8 +57,8 @@ CREATE TABLE IF NOT EXISTS runkit.process_instances (
 --------------------------------------------------------------------------------
 DO $$
 BEGIN
-    IF to_regclass('runkit.process_instances_by_deadline_queue') IS NULL THEN
-        CREATE INDEX process_instances_by_deadline_queue
+    IF to_regclass('runkit.metrics_process_instances_by_deadline_queue') IS NULL THEN
+        CREATE INDEX metrics_process_instances_by_deadline_queue
         ON runkit.process_instances (handler_key, deadline_queue_id)
         WHERE NOT ended;
     END IF;

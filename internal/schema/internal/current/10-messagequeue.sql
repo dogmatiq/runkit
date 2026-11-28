@@ -54,14 +54,26 @@ ON runkit.queued_messages (
 
 -- Create an index of the failing messages, which are the ones that have failed
 -- at least once, so that counting them, as the engine's metrics do, reads one
--- entry for each failing message. It includes each deadline's handler key for
--- the same reason as "queued_messages_by_queue".
-CREATE INDEX IF NOT EXISTS queued_messages_failing_by_queue
+-- entry for each failing message. It exists only for the metrics, so its name
+-- starts with "metrics_". It includes each deadline's handler key for the same
+-- reason as "queued_messages_by_queue".
+CREATE INDEX IF NOT EXISTS metrics_queued_messages_failing_by_queue
 ON runkit.queued_messages (
     queue_id,
     message_type_id
 ) INCLUDE (handler_key)
 WHERE failures > 0;
+
+-- Create an index of the deadlines that have not failed, so that counting how
+-- many of them are scheduled for a time that has not come, as the engine's
+-- metrics do, reads one entry for each such deadline. It exists only for the
+-- metrics, so its name starts with "metrics_".
+CREATE INDEX IF NOT EXISTS metrics_queued_messages_scheduled_by_queue
+ON runkit.queued_messages (
+    queue_id,
+    message_type_id
+) INCLUDE (handler_key, scheduled_for)
+WHERE handler_key IS NOT NULL AND failures = 0;
 
 -- Create an index for finding the deadlines of a process instance.
 CREATE INDEX IF NOT EXISTS queued_messages_by_instance
