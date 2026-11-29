@@ -5,7 +5,7 @@
 The protobuf bump, the cluster ID, the move of the event-stream service, the
 schema changes for the bindings, the service with its two calls, and the three
 metrics of the cluster call that need no queue are done. The branch is
-`metrics-api`, and the protobuf release is v0.13.0. The next task moves the
+`metrics-api`, and the protobuf release is v0.15.0. The next task moves the
 measuring out of the `MetricsAPI` code into `internal/instrumentation`, so that
 the running totals and the other node metrics can be built on it.
 
@@ -332,7 +332,11 @@ that the table doesn't hold, so remote streams are excluded.
 The version for protocol v0.12.0 was [68ece0e] and [8580e9e], and protocol
 v0.13.0 removed its metrics. A version for v0.13.0 is shelved on the branch
 `wip/metrics-api-queued-messages-v0.13`, and is rebuilt on the measuring in
-`internal/instrumentation`, after the task that moves it there.
+`internal/instrumentation`, after the task that moves it there. Protocol v0.14.0
+added `QueueCommandsOrphaned` and `QueueDeadlinesOrphaned`, which count the
+queued messages that the application has no handler for. The other gauges no
+longer count them, so the rebuild reports the orphaned messages in these two
+metrics instead.
 
 
 The scheduled, ready and failing counts for each queue, and for each handler and
@@ -378,7 +382,7 @@ How the parts fit together, once the task is done:
  └───────────────┬───────────────────────────────────┬─────────────────┘
                  │                                   │
      MetricsAPI (internal/grpcserver)      OpenTelemetry (#120, later)
-     groups map values to samples          counters recorded in the same call
+     measurers map values to samples       counters recorded in the same call
      SampleSet: revisions, tombstones      observable gauges read the latest
      each call sends what changed          published values
 ```
@@ -395,6 +399,11 @@ same holds for traces is decided with [#120][otel].
 - **A database measurement runs on the duty cycle**, in a read-only transaction
   with parallel workers off, which begins on the first query, so a measurement
   that reads only memory never takes a connection.
+- **Every poller on a node draws from one shared duty-cycle budget.** One poll
+  runs at a time, and the node's total time spent polling stays within
+  `MaxDutyCycle`, however many pollers there are. Each poller keeps its own
+  `MinInterval`. The budget lives in `internal/dutycycle`, and OpenTelemetry's
+  pollers will draw from it too.
 - **An in-memory value is published when it changes.** A component records the
   change in `internal/instrumentation`, which signals without blocking. The first
   change after a quiet period is published at once, and later changes are merged
@@ -406,14 +415,15 @@ same holds for traces is decided with [#120][otel].
 - **The two scopes are separate measurements.** The cluster call needs the whole
   cluster, measured while a client watches it. The node call and OpenTelemetry
   need the node's own share. Each runs at most once at a time, whatever needs it.
-- **`MetricsAPI` keeps only the mapping.** Each group turns the latest value of a
-  measurement into samples. A group declares each metric that it reports in its
-  setup, with a generic method that returns the typed function that reports the
-  metric, so the list of supported metrics comes from the declarations, and no
-  manifest is kept by hand. The `SampleSet`, revisions and tombstones stay.
-- **The service builds its own groups**, from the database and the protobuf form
-  of the application, which also gives the handler keys and routes that the
-  groups need. The engine passes no groups.
+- **`MetricsAPI` keeps only the mapping.** Each `Measurer` turns each value of
+  one poller into a `Measurement`, which holds samples built with the generated
+  builders. The service keeps the list of supported metrics by hand, and panics
+  if a measurer reports a metric that isn't on it. Samples are keyed by the
+  metric's message name and the subject from `metricsgrpc.Metric`, with no
+  reflection. The `SampleSet`, revisions and tombstones stay.
+- **The service builds its own measurers**, from the database and the protobuf
+  form of the application, which also gives the handler keys and routes that the
+  measurers need. The engine passes no measurers.
 - **`MetricsAPI` isn't driven by OpenTelemetry.** The cluster call and the
   metrics for each queue have no OpenTelemetry instrument, OpenTelemetry's
   in-process reader is pull only, and `MetricsAPI` must work without it.
@@ -462,9 +472,7 @@ The supported set, each omission, and each protocol gap. The omissions are
 the four compaction totals, which
 [dogmatiq/protobuf#51][protobuf-compactions] proposes to remove. A protocol gap
 is the count by message type, which [dogmatiq/protobuf#50][protobuf-by-type]
-asks for. Another is the queued messages that the application has no handler
-for, which count toward their queue only, and which
-[dogmatiq/protobuf#55][protobuf-orphaned] proposes a metric for.
+asks for.
 
 Also update the `WithListenAddress` doc comment, which must say that metrics are
 served to any client that can connect, as events are; the README; and
@@ -522,7 +530,6 @@ tests for the xtesting helpers themselves.
 [d85d5e5]: https://github.com/dogmatiq/runkit/commit/d85d5e5
 [dfad5e3]: https://github.com/dogmatiq/runkit/commit/dfad5e3
 [protobuf-by-type]: https://github.com/dogmatiq/protobuf/issues/50
-[protobuf-orphaned]: https://github.com/dogmatiq/protobuf/issues/55
 [protobuf-compactions]: https://github.com/dogmatiq/protobuf/issues/51
 [protobuf-issue]: https://github.com/dogmatiq/protobuf/issues/49
 [otel]: https://github.com/dogmatiq/runkit/issues/120

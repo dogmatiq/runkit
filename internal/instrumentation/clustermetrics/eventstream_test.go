@@ -1,4 +1,4 @@
-package instrumentation_test
+package clustermetrics_test
 
 import (
 	"context"
@@ -9,7 +9,7 @@ import (
 	"github.com/dogmatiq/runkit/internal/x/xsql"
 	"github.com/dogmatiq/runkit/internal/x/xtesting"
 
-	. "github.com/dogmatiq/runkit/internal/instrumentation"
+	. "github.com/dogmatiq/runkit/internal/instrumentation/clustermetrics"
 )
 
 func TestEventStreamLengths(t *testing.T) {

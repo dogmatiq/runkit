@@ -1,38 +1,19 @@
 package metrics
 
 import (
-	"context"
-
 	"github.com/dogmatiq/protobuf/metricsgrpc"
 	"github.com/dogmatiq/protobuf/uuidpb"
-	"github.com/dogmatiq/runkit/internal/instrumentation"
-	"github.com/dogmatiq/runkit/internal/x/xsql"
+	"github.com/dogmatiq/runkit/internal/instrumentation/clustermetrics"
 )
 
-// ProcessInstanceQueueBindings returns the [Group] that reports the
-// [metricsgrpc.ProcessInstanceQueueBindings] metric for each pair of process
-// handler and queue. The subject of a report for the instances that aren't
-// bound to a queue leaves out the queue's ID.
-func ProcessInstanceQueueBindings(q xsql.Querier) Group {
-	return NewGroup(
-		ClusterManifest,
-		func(ctx context.Context, m *Measurement) error {
-			return measureProcessInstanceQueueBindings(ctx, q, m)
-		},
-		nameOf[metricsgrpc.ProcessInstanceQueueBindings](),
-	)
-}
-
-func measureProcessInstanceQueueBindings(
-	ctx context.Context,
-	q xsql.Querier,
+// ReportProcessInstanceQueueBindings reports a
+// [metricsgrpc.ProcessInstanceQueueBindings] sample for each pair of process
+// handler and queue, from the counts that
+// [clustermetrics.ProcessInstanceBindings] returns.
+func ReportProcessInstanceQueueBindings(
 	m *Measurement,
-) error {
-	bindings, err := instrumentation.ProcessInstanceBindings(ctx, q)
-	if err != nil {
-		return err
-	}
-
+	bindings map[clustermetrics.HandlerQueue]uint64,
+) {
 	for binding, instances := range bindings {
 		subject := metricsgrpc.NewHandlerQueueSubjectBuilder().
 			WithHandlerKey(uuidpb.FromStd(binding.HandlerKey))
@@ -44,12 +25,18 @@ func measureProcessInstanceQueueBindings(
 		}
 
 		m.Report(
-			metricsgrpc.NewProcessInstanceQueueBindingsBuilder().
-				WithSubject(subject.Build()).
-				WithCurrentCount(instances).
+			metricsgrpc.NewWatchMetricsResponse_SampleBuilder().
+				WithProcessInstanceQueueBindings(
+					metricsgrpc.NewProcessInstanceQueueBindingsBuilder().
+						WithSubject(subject.Build()).
+						WithInstances(
+							metricsgrpc.NewCurrentCountBuilder().
+								WithCount(instances).
+								Build(),
+						).
+						Build(),
+				).
 				Build(),
 		)
 	}
-
-	return nil
 }

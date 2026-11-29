@@ -1,4 +1,4 @@
-package instrumentation
+package clustermetrics
 
 import (
 	"context"

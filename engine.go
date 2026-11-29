@@ -23,7 +23,7 @@ import (
 	"github.com/dogmatiq/runkit/internal/eventstream/source"
 	"github.com/dogmatiq/runkit/internal/failure"
 	"github.com/dogmatiq/runkit/internal/grpcserver"
-	"github.com/dogmatiq/runkit/internal/grpcserver/metrics"
+	"github.com/dogmatiq/runkit/internal/instrumentation"
 	"github.com/dogmatiq/runkit/internal/messagequeue"
 	"github.com/dogmatiq/runkit/internal/remoteengine"
 	"github.com/dogmatiq/runkit/internal/schema"
@@ -70,12 +70,11 @@ const (
 	connectionMaxIdleTime = 1 * time.Minute
 
 	// metricsMinInterval is the shortest time between the starts of two
-	// measurements of the same group of the engine's metrics, while a client is
-	// watching them.
+	// measurements of the same metrics, while a client is watching them.
 	metricsMinInterval = time.Second
 
-	// metricsMaxDutyCycle is the largest fraction of the time during which the
-	// engine measures a group of its metrics, while a client is watching them.
+	// metricsMaxDutyCycle is the largest fraction of the time that the node
+	// spends measuring its metrics, while a client is watching them.
 	metricsMaxDutyCycle = 0.1
 
 	// eventStreamCacheSize is the number of recent events cached per event
@@ -406,12 +405,14 @@ func (e *Engine) Run(ctx context.Context) error {
 				MaxSegmentBytes: eventStreamMaxSegmentBytes,
 			},
 			MetricsAPI: &grpcserver.MetricsService{
-				ClusterGroups:       metrics.ClusterGroups(e.db),
+				DB: e.db,
+				DutyCycle: &instrumentation.DutyCycle{
+					Max:         metricsMaxDutyCycle,
+					MinInterval: metricsMinInterval,
+				},
 				NodeID:              e.nodeID,
 				ClusterID:           e.clusterID,
 				Application:         e.appConfigPB,
-				MinInterval:         metricsMinInterval,
-				MaxDutyCycle:        metricsMaxDutyCycle,
 				EngineFailurePolicy: e.engineFailurePolicy,
 				EngineLogger:        e.engineLogger,
 			},

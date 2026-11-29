@@ -18,21 +18,21 @@ import (
 // sample set stays the same after that, so any number of readers can hold the
 // same one.
 type SampleSet struct {
-	samples  map[metricSubject]*metricsgrpc.WatchMetricsResponse_Sample
+	samples  map[sampleKey]*metricsgrpc.WatchMetricsResponse_Sample
 	revision uint64
 }
 
-// ChangesSince returns, in any order, the messages that bring a reader of the
-// earlier sample set up to date. It returns a sample for each sample that is new
-// or replaces one, and a tombstone for each sample that the earlier sample set
-// has and this sample set leaves out. A tombstone is a sample with the same
-// subject and no value, and it has the revision of this sample set.
+// ChangesSince returns the responses that a client needs to replace the
+// samples of an earlier sample set with the samples of s.
 func (s SampleSet) ChangesSince(
 	earlier SampleSet,
 ) iter.Seq[*metricsgrpc.WatchMetricsResponse] {
 	return func(yield func(*metricsgrpc.WatchMetricsResponse) bool) {
-		for ms, sample := range s.samples {
-			if earlier.samples[ms] != sample {
+		for key, sample := range s.samples {
+			// Two samples with the same metric, subject and revision are the
+			// same sample.
+			old, ok := earlier.samples[key]
+			if !ok || metricsgrpc.CompareRevisions(old.GetRevision(), sample.GetRevision()) != 0 {
 				if !yield(
 					metricsgrpc.NewWatchMetricsResponseBuilder().
 						WithSample(sample).
@@ -43,13 +43,13 @@ func (s SampleSet) ChangesSince(
 			}
 		}
 
-		for ms, sample := range earlier.samples {
-			if _, ok := s.samples[ms]; !ok {
+		for key, sample := range earlier.samples {
+			if _, ok := s.samples[key]; !ok {
 				if !yield(
 					metricsgrpc.NewWatchMetricsResponseBuilder().
 						WithSample(
-							sampleOf(
-								tombstoneOf(metricOf(sample)),
+							tombstoneFor(
+								sample,
 								encodeRevision(s.revision),
 							),
 						).
@@ -62,37 +62,36 @@ func (s SampleSet) ChangesSince(
 	}
 }
 
-// AfterMeasuring returns the sample set that follows the given measurement. The
-// result has exactly the measurement's samples, so it drops any sample of the
-// sample set that the measurement lacks.
+// AfterMeasuring returns a new sample set that holds the samples of m.
 //
-// The metrics that differ from the sample set's get a revision, which is the
-// current time, raised above the sample set's revision if needed. If a metric
-// equals the sample set's metric of the same subject, the result keeps the
-// sample set's sample.
-//
-// The second result is true if the result differs from the sample set. If it is
-// false, the first result is the sample set itself.
-func (s SampleSet) AfterMeasuring(m *Measurement) (SampleSet, bool) {
+// The second result is true if the new sample set differs from s. If they
+// don't differ, the new sample set is s itself.
+func (s SampleSet) AfterMeasuring(m *Measurement) (next SampleSet, changed bool) {
 	revision := max(s.revision+1, uint64(time.Now().UnixNano()))
 	encoded := encodeRevision(revision)
 
-	next := make(
-		map[metricSubject]*metricsgrpc.WatchMetricsResponse_Sample,
-		len(m.metrics),
+	samples := make(
+		map[sampleKey]*metricsgrpc.WatchMetricsResponse_Sample,
+		len(m.samples),
 	)
 
-	// The measurement has no two metrics of one subject, so equal counts and no
-	// new or replaced sample mean the same samples.
-	changed := len(m.metrics) != len(s.samples)
+	// s and m differ if they have different numbers of samples. Otherwise, the
+	// loop below finds whether any sample of m is new or has changed.
+	changed = len(m.samples) != len(s.samples)
 
-	for ms, metric := range m.metrics {
-		if old, ok := s.samples[ms]; ok && proto.Equal(metricOf(old), metric) {
-			next[ms] = old
-			continue
+	for key, sample := range m.samples {
+		if old, ok := s.samples[key]; ok {
+			// Compare the samples without their revisions.
+			sample.SetRevision(old.GetRevision())
+
+			if proto.Equal(old, sample) {
+				samples[key] = old
+				continue
+			}
 		}
 
-		next[ms] = sampleOf(metric, encoded)
+		sample.SetRevision(encoded)
+		samples[key] = sample
 		changed = true
 	}
 
@@ -100,21 +99,13 @@ func (s SampleSet) AfterMeasuring(m *Measurement) (SampleSet, bool) {
 		return s, false
 	}
 
-	return SampleSet{next, revision}, true
+	return SampleSet{samples, revision}, true
 }
 
-// Merge returns a sample set with the samples of every given sample set. Given
-// none, it returns a sample set with no samples.
+// Merge returns a sample set that holds the samples of every given sample set.
 //
-// The result holds the given sample sets' own samples, not copies. Two merges
-// that hold one sample therefore have no change between them for that sample in
-// [SampleSet.ChangesSince].
-//
-// The revision of the result is the highest revision among the given sample
-// sets. When a merge lacks any sample of the merge before it, the tombstone for
-// the sample has a revision above the sample's.
-//
-// It panics if two sample sets have a sample of the same metric and subject.
+// It panics if two of the sample sets have a sample of the same metric and
+// subject.
 func Merge(sampleSets ...SampleSet) SampleSet {
 	var merged SampleSet
 
@@ -124,21 +115,21 @@ func Merge(sampleSets ...SampleSet) SampleSet {
 	}
 
 	merged.samples = make(
-		map[metricSubject]*metricsgrpc.WatchMetricsResponse_Sample,
+		map[sampleKey]*metricsgrpc.WatchMetricsResponse_Sample,
 		count,
 	)
 
 	for _, s := range sampleSets {
-		for ms, sample := range s.samples {
-			if _, ok := merged.samples[ms]; ok {
+		for key, sample := range s.samples {
+			if _, ok := merged.samples[key]; ok {
 				panic(fmt.Sprintf(
 					"two sample sets have a sample of %s and subject %x",
-					ms.Metric,
-					ms.Subject,
+					key.Metric,
+					key.Subject,
 				))
 			}
 
-			merged.samples[ms] = sample
+			merged.samples[key] = sample
 		}
 
 		merged.revision = max(merged.revision, s.revision)
