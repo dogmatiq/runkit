@@ -18,11 +18,11 @@ import (
 // already has events.
 var ErrInstanceExists = errors.New("aggregate instance already exists")
 
-// ImportInstance records the events of an aggregate instance that were recorded
+// ImportInstance records the history of an aggregate instance that existed
 // outside the engine, and a snapshot of its root, in one transaction.
 //
-// The envelopes hold the instance's events in the order in which they were
-// recorded, and each event must already be applied to root. It records nothing
+// The envelopes hold the instance's events in the order in which they
+// occurred, and each event must already be applied to root. It records nothing
 // if there are no envelopes, and returns [ErrInstanceExists] if the instance
 // already has events.
 func ImportInstance(

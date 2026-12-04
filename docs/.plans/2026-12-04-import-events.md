@@ -2,9 +2,9 @@
 
 ## Where the work stands
 
-The behavior and the API are agreed. The import scope is written and
-reviewed. Recording an instance's history is written and awaiting review. The
-branch `import-events` starts at the `v0.2.0` tag.
+The import scope, recording an instance's history and the engine method are
+committed. The work is paused on the branch `import-events`, which starts at the
+`v0.2.0` tag. The changelog is next.
 
 ## Context
 
@@ -149,7 +149,7 @@ Work one task at a time, with a review after each.
 - Words before code, one part at a time: the scope, then the method, then the
   errors.
 
-### 2. The import scope — [x]
+### 2. The import scope — [x] 4c71189
 
 - `AggregateImportScope`, and its implementation in [import.go](../../import.go).
   It checks each event's type, builds its envelope, applies the event to the
@@ -157,7 +157,7 @@ Work one task at a time, with a review after each.
 - It has no tests of its own. Only the engine method can reach it, so its
   tests are in that task.
 
-### 3. Record an instance's history — [ ]
+### 3. Record an instance's history — [x] 3b617c4
 
 - In one transaction: lock or create the instance's row, fail if it has events,
   acquire a stream and tie the instance to it, append each event with
@@ -176,11 +176,15 @@ Work one task at a time, with a review after each.
   - a call that fails partway records nothing.
 - The tests that need running engines are in the engine method's task.
 
-### 4. The engine method — [ ]
+### 4. The engine method — [x]
 
 - `Engine.ImportAggregateInstance()`: wait until the engine is ready, find the
   aggregate's configuration, call the caller's function with the scope, then
   record the history.
+- Its doc comment says that it is experimental, that nothing guarantees that
+  the engine performs its other work well while an import runs, that every
+  handler receives imported events, and that an instance that already exists
+  is refused.
 - Tests:
   - through the engine, an imported instance handles a later command with its
     history applied, both from the snapshot and by replaying the events;
@@ -194,12 +198,8 @@ Work one task at a time, with a review after each.
     instance as their source, the caller's time as `created_at`, and one ID as
     the message, causation and correlation ID.
 
-### 5. Document — [ ]
+### 5. Changelog — [ ]
 
-- The doc comments of the method and the scope. The method's says that it is
-  experimental, that nothing guarantees that the engine performs its other work
-  well while an import runs, that every handler receives imported events, and
-  that an instance that already exists is refused.
 - A changelog entry, naming no tables, that says the method is experimental.
 
 ### 6. Release the hotfix — [ ]
