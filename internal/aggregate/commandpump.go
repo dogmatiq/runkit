@@ -538,7 +538,7 @@ func (p *CommandPump) completeWithEvents(
 	eventEnvelopes *envelopepb.MultiEnvelope,
 	root dogma.AggregateRoot,
 ) error {
-	snapshot, hasSnapshot := p.marshalSnapshot(ctx, logger, root)
+	snapshot, hasSnapshot := marshalSnapshot(ctx, logger, root)
 
 	var (
 		query strings.Builder
@@ -592,31 +592,4 @@ func (p *CommandPump) completeWithEvents(
 	}
 
 	return nil
-}
-
-// marshalSnapshot attempts to marshal the aggregate root's state as a binary
-// snapshot. It returns false if marshaling is not supported or fails.
-func (p *CommandPump) marshalSnapshot(
-	ctx context.Context,
-	logger *slog.Logger,
-	root dogma.AggregateRoot,
-) ([]byte, bool) {
-	snapshot, err := xerrors.RecoverT(
-		func() ([]byte, error) {
-			return root.MarshalBinary()
-		},
-	)
-	if err != nil {
-		if !errors.Is(err, dogma.ErrNotSupported) {
-			logger.ErrorContext(
-				ctx,
-				"unable to marshal snapshot",
-				xslog.Error(err),
-			)
-		}
-
-		return nil, false
-	}
-
-	return snapshot, true
 }
