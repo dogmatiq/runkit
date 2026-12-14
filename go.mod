@@ -6,8 +6,8 @@ require (
 	github.com/dogmatiq/cosyne v0.4.0
 	github.com/dogmatiq/dapper v0.7.0
 	github.com/dogmatiq/dogma v0.26.0
-	github.com/dogmatiq/enginekit v0.32.0
-	github.com/dogmatiq/protobuf v0.15.2
+	github.com/dogmatiq/enginekit v0.33.0
+	github.com/dogmatiq/protobuf v0.17.0
 	github.com/dogmatiq/spruce v0.2.4
 	github.com/hexops/gotextdiff v1.0.3
 	github.com/jackc/pgerrcode v0.0.0-20250907135507-afb5586c32a6
@@ -16,7 +16,7 @@ require (
 	github.com/testcontainers/testcontainers-go/modules/postgres v0.45.0
 	github.com/zeebo/xxh3 v1.1.0
 	golang.org/x/sync v0.25.0
-	google.golang.org/grpc v1.85.0
+	google.golang.org/grpc v1.85.1
 	google.golang.org/protobuf v1.36.12
 	pgregory.net/rapid v1.3.0
 )
